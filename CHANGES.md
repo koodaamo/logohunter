@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2 — 2026-06-05
+
+### Changed
+- Fixed project metadata URLs to point to `github.com/koodaamo/logohunter`.
+- Expanded Python version classifier to include 3.14.
+- Added `Operating System :: OS Independent` and `Typing :: Typed` classifiers.
+- Updated `uv_build` backend constraint to `<12`.
+- Added full MIT license text to LICENSE file.
+- Updated author metadata.
+
 ## 0.1.1 — 2025-10-17
 
 ### Added

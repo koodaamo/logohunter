@@ -1,13 +1,13 @@
 [build-system]
-requires = ["uv_build>=0.9.3,<0.10.0"]
+requires = ["uv_build>=0.9.3,<12"]
 build-backend = "uv_build"
 
 [project]
 name = "logohunter"
-version = "0.1.1"
+version = "0.1.2"
 description = "A modern, async Python library for fetching and processing customer logos from websites."
 authors = [
-    { name = "LogoHunter Team", email = "team@logohunter.dev" }
+    { name = "Petri Savolainen", email = "petri@koodaamo.fi" }
 ]
 license = { text = "MIT" }
 readme = "README.md"
@@ -27,10 +27,13 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Multimedia :: Graphics",
     "Framework :: AsyncIO",
+    "Operating System :: OS Independent",
+    "Typing :: Typed",
 ]
 
 [project.scripts]
@@ -47,11 +50,11 @@ dev = [
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/yourusername/logo-hunter"
-"Documentation" = "https://github.com/yourusername/logo-hunter#readme"
-"Repository" = "https://github.com/yourusername/logo-hunter"
-"Bug Tracker" = "https://github.com/yourusername/logo-hunter/issues"
-"Changelog" = "https://github.com/yourusername/logo-hunter/releases"
+Homepage = "https://github.com/koodaamo/logohunter"
+Documentation = "https://github.com/koodaamo/logohunter#readme"
+Repository = "https://github.com/koodaamo/logohunter"
+"Bug Tracker" = "https://github.com/koodaamo/logohunter/issues"
+Changelog = "https://github.com/koodaamo/logohunter/releases"
 
 [tool.uv.build-backend]
 wheel-exclude = ["test_*.py", "**/test_*.py", "tests/", "**/tests/"]
