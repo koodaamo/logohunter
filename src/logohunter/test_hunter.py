@@ -8,7 +8,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from logohunter import Icon, LogoHunter, get_scoring_engine
+from logohunter import Icon, LogoHunter, LogoResult, get_scoring_engine
 
 
 class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
@@ -417,53 +417,129 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
     async def test_get_customer_logo_integration(self):
         """Test the main get_customer_logo method."""
         hunter = LogoHunter()
-        with patch.object(hunter, "find_logo_candidates") as mock_find:
-            with patch.object(hunter, "fetch_best_candidate") as mock_fetch:
-                # Mock finding candidates
-                mock_find.return_value = [
-                    Icon("https://example.com/logo.png", 100, 100, "png")
-                ]
+        candidate = Icon(
+            "https://example.com/logo.png",
+            100,
+            100,
+            "png",
+            score=123,
+            source_type="dom-img",
+        )
 
-                # Mock fetching logo
+        with patch.object(hunter, "find_logo_candidates") as mock_find:
+            with patch.object(
+                hunter, "_fetch_best_candidate_with_metadata"
+            ) as mock_fetch:
+                mock_find.return_value = [candidate]
                 test_image = Image.new("RGB", (100, 100), color="red")
-                mock_fetch.return_value = test_image
+                mock_fetch.return_value = (test_image, candidate)
 
                 result = await hunter.get_customer_logo("example.com")
 
                 self.assertIsNotNone(result)
-                self.assertIsInstance(result, bytes)
-                self.assertGreater(len(result), 0)
+                self.assertIsInstance(result, LogoResult)
+                self.assertIsInstance(result.content, bytes)
+                self.assertGreater(len(result.content), 0)
+                self.assertEqual(result.format, "PNG")
+                self.assertEqual(result.media_type, "image/png")
+                self.assertEqual(result.source_type, "dom-img")
+                self.assertEqual(result.url, "https://example.com/logo.png")
+                self.assertFalse(result.inline)
+                self.assertEqual((result.width, result.height), (100, 100))
+                self.assertEqual(
+                    (result.original_width, result.original_height), (100, 100)
+                )
+                self.assertEqual(result.score, 123)
+                self.assertIs(result.candidate, candidate)
 
     @pytest.mark.asyncio
     async def test_get_customer_logo_with_custom_logger(self):
         """Test get_customer_logo with custom logger."""
         custom_logger = logging.getLogger("test_logger")
         hunter = LogoHunter()
+        candidate = Icon("https://example.com/logo.png", 100, 100, "png")
 
         with patch.object(hunter, "find_logo_candidates") as mock_find:
-            with patch.object(hunter, "fetch_best_candidate") as mock_fetch:
-                # Mock finding candidates
-                mock_find.return_value = [
-                    Icon("https://example.com/logo.png", 100, 100, "png")
-                ]
-
-                # Mock fetching logo
+            with patch.object(
+                hunter, "_fetch_best_candidate_with_metadata"
+            ) as mock_fetch:
+                mock_find.return_value = [candidate]
                 test_image = Image.new("RGB", (100, 100), color="red")
-                mock_fetch.return_value = test_image
+                mock_fetch.return_value = (test_image, candidate)
 
                 result = await hunter.get_customer_logo(
                     "example.com", logger=custom_logger
                 )
 
                 self.assertIsNotNone(result)
-                self.assertIsInstance(result, bytes)
-                self.assertGreater(len(result), 0)
+                self.assertIsInstance(result, LogoResult)
+                self.assertGreater(len(result.content), 0)
+
+    @pytest.mark.asyncio
+    async def test_get_customer_logo_svg_result_metadata(self):
+        """Test that SVG results expose explicit format and source metadata."""
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="24">'
+            '<path d="M0 0h10v10z"/></svg>'
+        )
+        candidate = Icon(
+            "",
+            200,
+            24,
+            "svg",
+            score=400,
+            source_type="inline-svg",
+            inline_svg=svg,
+        )
+        hunter = LogoHunter()
+
+        with patch.object(hunter, "find_logo_candidates") as mock_find:
+            with patch.object(
+                hunter, "_fetch_best_candidate_with_metadata"
+            ) as mock_fetch:
+                mock_find.return_value = [candidate]
+                mock_fetch.return_value = (svg, candidate)
+
+                result = await hunter.get_customer_logo("example.com")
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.content, svg.encode("utf-8"))
+        self.assertEqual(result.format, "SVG")
+        self.assertEqual(result.media_type, "image/svg+xml")
+        self.assertTrue(result.inline)
+        self.assertIsNone(result.url)
+        self.assertEqual((result.width, result.height), (200, 24))
+        self.assertEqual(result.score, 400)
+
+    @pytest.mark.asyncio
+    async def test_get_customer_logo_raster_resize_metadata(self):
+        """Test that raster results expose output and original dimensions."""
+        candidate = Icon("https://example.com/logo.png", 200, 100, "png")
+        test_image = Image.new("RGB", (200, 100), color="red")
+        hunter = LogoHunter()
+
+        with patch.object(hunter, "find_logo_candidates") as mock_find:
+            with patch.object(
+                hunter, "_fetch_best_candidate_with_metadata"
+            ) as mock_fetch:
+                mock_find.return_value = [candidate]
+                mock_fetch.return_value = (test_image, candidate)
+
+                result = await hunter.get_customer_logo(
+                    "example.com", output_format="JPEG", resize_to=(50, 25)
+                )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result.format, "JPEG")
+        self.assertEqual(result.media_type, "image/jpeg")
+        self.assertEqual((result.width, result.height), (50, 25))
+        self.assertEqual((result.original_width, result.original_height), (200, 100))
 
     @pytest.mark.asyncio
     async def test_get_customer_logo_no_urls(self):
-        """Test get_customer_logo when no URLs are found."""
+        """Test get_customer_logo when no candidates are found."""
         hunter = LogoHunter()
-        with patch.object(hunter, "find_logo_urls") as mock_find:
+        with patch.object(hunter, "find_logo_candidates") as mock_find:
             mock_find.return_value = []
 
             result = await hunter.get_customer_logo("example.com")
@@ -599,6 +675,14 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(width, 309)
         self.assertEqual(height, 70)
+
+    def test_extract_svg_content_dimensions_from_markup(self):
+        """Test SVG dimension extraction from serialized markup."""
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 24"></svg>'
+
+        width, height = LogoHunter._extract_svg_content_dimensions(svg)
+
+        self.assertEqual((width, height), (200, 24))
 
     @pytest.mark.asyncio
     async def test_fetch_best_candidate_returns_inline_svg(self):

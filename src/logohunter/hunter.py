@@ -42,6 +42,23 @@ class Icon(NamedTuple):
     content_hash: str = ""
 
 
+class LogoResult(NamedTuple):
+    """Processed logo content and metadata about the selected candidate."""
+
+    content: bytes
+    format: str
+    media_type: str
+    source_type: str
+    url: str | None
+    inline: bool
+    width: int
+    height: int
+    original_width: int
+    original_height: int
+    score: int
+    candidate: Icon
+
+
 class ElementContext(NamedTuple):
     """HTML context inherited from an element's ancestors."""
 
@@ -114,8 +131,70 @@ class LogoHunter:
         "logo",
     ]
 
+    FORMAT_MEDIA_TYPES: dict[str, str] = {
+        "SVG": "image/svg+xml",
+        "PNG": "image/png",
+        "JPEG": "image/jpeg",
+        "WEBP": "image/webp",
+        "GIF": "image/gif",
+        "ICO": "image/x-icon",
+    }
+
     def __init__(self) -> None:
         self.last_error: str | None = None
+
+    @staticmethod
+    def _parse_svg_length(value: str | None) -> int:
+        """Parse a numeric SVG length in pixels."""
+        if not value:
+            return 0
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)(?:px)?\s*", value)
+        return int(float(match.group(1))) if match else 0
+
+    @staticmethod
+    def _extract_svg_content_dimensions(svg_content: str) -> tuple[int, int]:
+        """Extract width and height from SVG markup using attributes or viewBox."""
+        svg_match = re.search(r"<svg\b(?P<attrs>[^>]*)>", svg_content, re.IGNORECASE)
+        if not svg_match:
+            return 0, 0
+
+        attrs = svg_match.group("attrs")
+
+        def attribute(name: str) -> str:
+            match = re.search(
+                rf"\b{name}\s*=\s*([\"'])(.*?)\1", attrs, re.IGNORECASE | re.DOTALL
+            )
+            return match.group(2).strip() if match else ""
+
+        width = LogoHunter._parse_svg_length(attribute("width"))
+        height = LogoHunter._parse_svg_length(attribute("height"))
+
+        viewbox = attribute("viewBox")
+        if viewbox and (not width or not height):
+            parts = re.split(r"[\s,]+", viewbox.strip())
+            if len(parts) == 4:
+                try:
+                    viewbox_width = int(float(parts[2]))
+                    viewbox_height = int(float(parts[3]))
+                    width = width or viewbox_width
+                    height = height or viewbox_height
+                except (TypeError, ValueError):
+                    pass
+
+        return width, height
+
+    @staticmethod
+    def _normalized_output_format(output_format: str) -> str:
+        """Return the normalized output format name."""
+        normalized = output_format.upper()
+        return "JPEG" if normalized == "JPG" else normalized
+
+    @staticmethod
+    def _media_type_for_format(format_name: str) -> str:
+        """Return the media type for a normalized logo format."""
+        return LogoHunter.FORMAT_MEDIA_TYPES.get(
+            format_name, "application/octet-stream"
+        )
 
     @staticmethod
     def _scoring_kwargs(
@@ -165,10 +244,13 @@ class LogoHunter:
 
                 content_type = response.headers.get("Content-Type", "")
                 if "svg" in content_type:
-                    # For SVG, store content and use default dimensions
+                    # For SVG, store content and read dimensions from the markup
                     svg_content = img_data.decode("utf-8")
-                    actual_width = icon.width or 100
-                    actual_height = icon.height or 100
+                    svg_width, svg_height = LogoHunter._extract_svg_content_dimensions(
+                        svg_content
+                    )
+                    actual_width = icon.width or svg_width or 100
+                    actual_height = icon.height or svg_height or 100
                 else:
                     # For raster images, load with PIL
                     img = Image.open(BytesIO(img_data))
@@ -1028,10 +1110,10 @@ class LogoHunter:
             logger.error(f"Failed to fetch logo from {logo_url}: {e}")
             return None
 
-    async def fetch_best_candidate(
+    async def _fetch_best_candidate_with_metadata(
         self, candidates: list[Icon]
-    ) -> Image.Image | str | None:
-        """Fetch the best candidate, using embedded SVG content when present."""
+    ) -> tuple[Image.Image | str, Icon] | None:
+        """Fetch the best candidate and return both content and candidate metadata."""
         if not candidates:
             return None
 
@@ -1045,7 +1127,7 @@ class LogoHunter:
                 if candidate.inline_svg:
                     if "<svg" in candidate.inline_svg:
                         logger.info(f"Selected inline SVG logo (candidate #{i + 1})")
-                        return candidate.inline_svg
+                        return candidate.inline_svg, candidate
                     logger.debug(f"Candidate #{i + 1} has invalid inline SVG")
                     continue
 
@@ -1060,12 +1142,19 @@ class LogoHunter:
                         logger.debug(f"Candidate #{i + 1} failed image validation")
                         continue
                     logger.info(f"Selected logo: {candidate.url} (candidate #{i + 1})")
-                    return result
+                    return result, candidate
 
                 logger.debug(f"Candidate #{i + 1} failed validation")
 
             logger.warning("No suitable logo found after validation")
             return None
+
+    async def fetch_best_candidate(
+        self, candidates: list[Icon]
+    ) -> Image.Image | str | None:
+        """Fetch the best candidate, using embedded SVG content when present."""
+        selection = await self._fetch_best_candidate_with_metadata(candidates)
+        return selection[0] if selection else None
 
     async def fetch_best_logo(self, logo_urls: list[str]) -> Image.Image | str | None:
         """Fetch the best quality remote logo image.
@@ -1117,9 +1206,7 @@ class LogoHunter:
         byte_arr = BytesIO()
 
         # Handle different output formats
-        save_format = output_format.upper()
-        if save_format == "JPG":
-            save_format = "JPEG"
+        save_format = LogoHunter._normalized_output_format(output_format)
 
         # Convert RGBA to RGB for JPEG format
         if save_format == "JPEG" and image.mode in ("RGBA", "P"):
@@ -1140,8 +1227,13 @@ class LogoHunter:
         output_format: str = "PNG",
         resize_to: tuple[int, int] | None = None,
         logger: logging.Logger | None = None,
-    ) -> bytes | None:
-        """Main async function to retrieve and process the customer's logo."""
+    ) -> LogoResult | None:
+        """Retrieve, process, and describe the customer's selected logo.
+
+        The returned content is processed bytes. Its metadata describes the output
+        format, media type, final dimensions, original dimensions, and selected
+        candidate. SVG content is returned as SVG bytes without rasterization.
+        """
         # Use provided logger or fall back to module logger
         log = logger or globals()["logger"]
 
@@ -1156,14 +1248,47 @@ class LogoHunter:
                 log.debug("No logo candidates found")
                 return None
 
-            best_logo = await self.fetch_best_candidate(candidates)
+            selection = await self._fetch_best_candidate_with_metadata(candidates)
 
-            if not best_logo:
+            if not selection:
                 log.debug("No suitable logo found")
                 return None
 
-            return LogoHunter.process_image(
+            best_logo, candidate = selection
+            content = LogoHunter.process_image(
                 best_logo, output_format=output_format, resize_to=resize_to
+            )
+
+            if isinstance(best_logo, str):
+                svg_width, svg_height = LogoHunter._extract_svg_content_dimensions(
+                    best_logo
+                )
+                width = svg_width or candidate.width
+                height = svg_height or candidate.height
+                original_width = width
+                original_height = height
+                output_format_name = "SVG"
+            else:
+                original_width, original_height = best_logo.size
+                if resize_to:
+                    width, height = resize_to
+                else:
+                    width, height = best_logo.size
+                output_format_name = LogoHunter._normalized_output_format(output_format)
+
+            return LogoResult(
+                content=content,
+                format=output_format_name,
+                media_type=LogoHunter._media_type_for_format(output_format_name),
+                source_type=candidate.source_type,
+                url=candidate.url or None,
+                inline=bool(candidate.inline_svg),
+                width=width,
+                height=height,
+                original_width=original_width,
+                original_height=original_height,
+                score=candidate.score,
+                candidate=candidate,
             )
         finally:
             # Restore original logger

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 — 2026-12-04
+
+### Breaking
+- `get_customer_logo()` now returns `LogoResult | None` instead of `bytes | None`. This API break is intentional. Use `result.content` where raw bytes were previously used.
+
+### Added
+- `LogoResult` exposes processed content, output format, media type, source type, source URL or inline state, final dimensions, original dimensions, score, and the selected candidate.
+- SVG dimensions are extracted from serialized SVG markup when attributes or `viewBox` are available.
+- Regression tests for SVG and raster result metadata.
+
+### Changed
+- Raster result metadata distinguishes resized output dimensions from original source dimensions.
+- `LogoResult` is exported from the top-level `logohunter` package.
+
 ## 0.2.0 — 2026-12-04
 
 ### Added

@@ -2,7 +2,9 @@
 
 An async Python library and CLI for discovering and processing high-quality customer logos from websites.
 
-- Library: programmatic API to find, score, and fetch the best logo for a domain
+> **Breaking change in 0.3.0:** `get_customer_logo()` intentionally returns a structured `LogoResult` object instead of raw bytes. See the API reference and migration note below.
+
+- Library: programmatic API to find, score, fetch, and describe the best logo for a domain
 - CLI: quick, pretty terminal tool to inspect candidates and save the best logo
 
 
@@ -18,6 +20,7 @@ An async Python library and CLI for discovering and processing high-quality cust
   - Heuristics for logo images in the DOM (classes/ids/alt)
   - Common fallback paths
 - Rule-based scoring engine (modular bonuses/penalties under `src/logohunter/rules`)
+- Structured results with content, media type, dimensions, source, score, and candidate metadata
 - Image validation and basic processing with Pillow (LANCZOS resizing)
 - Rich-powered CLI for inspecting candidates and scores
 
@@ -56,30 +59,35 @@ pip install logohunter
 
 ```python
 import asyncio
+from pathlib import Path
+
 from logohunter import LogoHunter
 
 async def main():
     hunter = LogoHunter()
 
-    # Get the best logo as bytes (PNG/JPEG/WebP for raster images, raw SVG bytes for SVG)
-    logo_bytes = await hunter.get_customer_logo(
+    result = await hunter.get_customer_logo(
         "github.com",
         output_format="PNG",
         resize_to=(128, 128),
     )
 
-    if logo_bytes:
-        # Note: If the selected logo is SVG, you'll receive SVG bytes regardless of output_format
-        with open("github_logo", "wb") as f:
-            f.write(logo_bytes)
-        print("Logo saved (extension depends on content: add .png/.svg accordingly)!")
+    if result:
+        extension = "svg" if result.format == "SVG" else result.format.lower()
+        output_path = Path(f"github_logo.{extension}")
+        output_path.write_bytes(result.content)
+
+        print(f"Saved {output_path}")
+        print(f"Media type: {result.media_type}")
+        print(f"Dimensions: {result.width}x{result.height}")
+        print(f"Source: {result.url or 'inline SVG'}")
     else:
         print("No logo found")
 
 asyncio.run(main())
 ```
 
-If you specifically need to rasterize SVG to PNG, install a converter (e.g., `cairosvg`) and perform that step yourself. The library currently returns raw SVG bytes when the best logo is an SVG.
+`resize_to` applies to raster images. SVG content remains vector data and is not rasterized. If you specifically need SVG rasterization, install a converter (for example, `cairosvg`) and perform that step yourself.
 
 
 ## Quick Start (CLI)
@@ -160,14 +168,45 @@ Examples of current rules and weights (abbreviated):
 
 The CLI can show a detailed rule breakdown for the top candidates (`--all-scores`).
 
+### Color analysis
+
+Color analysis is currently limited. SVG markup is checked for white-only and black-only artwork, which receives a small tie-break penalty. LogoHunter does not currently analyze raster color palettes, contrast, polarity, dark-mode variants, or dominant colors.
+
 
 ## API Reference
 
 Instantiate the hunter and use its async methods.
 
-- `await hunter.get_customer_logo(domain, output_format="PNG", resize_to=None, logger=None) -> bytes | None`
-  - Discovers, fetches, validates, and processes the best logo.
-  - Returns image bytes. If the best logo is SVG, returns the raw SVG bytes.
+- `await hunter.get_customer_logo(domain, output_format="PNG", resize_to=None, logger=None) -> LogoResult | None`
+  - Discovers, fetches, validates, processes, and describes the best logo.
+  - **Breaking change in 0.3.0:** this method intentionally returns `LogoResult`, not raw bytes.
+  - For raster input, `content` is encoded in `output_format` and resized when `resize_to` is provided.
+  - For SVG input, `content` is UTF-8 SVG bytes. SVGs are not rasterized and `resize_to` has no effect.
+
+`LogoResult` fields:
+
+- `content`: processed logo bytes
+- `format`: output format such as `PNG`, `JPEG`, or `SVG`
+- `media_type`: output media type such as `image/png` or `image/svg+xml`
+- `source_type`: discovery source such as `inline-svg`, `favicon`, `manifest`, `apple-touch`, `social`, or `dom-img`
+- `url`: remote source URL, or `None` for inline SVG
+- `inline`: whether the logo came from inline SVG markup
+- `width` and `height`: final output dimensions when known
+- `original_width` and `original_height`: selected source dimensions when known
+- `score`: selected candidate score
+- `candidate`: the complete selected `Icon` object, including scoring details and inline SVG markup when present
+
+Migration from 0.2.x:
+
+```python
+# Before
+logo_bytes = await hunter.get_customer_logo(domain)
+
+# After
+result = await hunter.get_customer_logo(domain)
+if result:
+    logo_bytes = result.content
+```
 
 - `await hunter.find_logo_urls(domain) -> list[str]`
   - Returns a list of remote candidate logo URLs sorted by score (best first).
@@ -204,7 +243,7 @@ logger = logging.getLogger("my_app")
 logger.setLevel(logging.INFO)
 
 hunter = LogoHunter()
-logo_bytes = await hunter.get_customer_logo("github.com", logger=logger)
+result = await hunter.get_customer_logo("github.com", logger=logger)
 ```
 
 
@@ -223,6 +262,11 @@ MIT License - see LICENSE file for details.
 ## Changelog
 
 See [CHANGES.md](CHANGES.md) for the complete release history. Current highlights:
+
+### 0.3.0
+- **Intentional breaking API change:** `get_customer_logo()` now returns `LogoResult` instead of raw bytes
+- Results expose format, media type, dimensions, source, score, and selected candidate metadata
+- SVG dimensions are extracted from serialized markup when available
 
 ### 0.2.0
 - Inline SVG logo discovery and candidate-based fetching

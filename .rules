@@ -22,13 +22,14 @@ Project Structure
   - __init__.py: top-level API exports
   - hunter.py: main library module (modernized)
     - class Icon: NamedTuple for logo candidates (URL or inline SVG, dimensions, context, source, score)
+    - class LogoResult: NamedTuple for processed content, media type, dimensions, source, score, and candidate
     - class LogoHunter: Async-first implementation with comprehensive discovery
       - find_logo_candidates(domain): Multi-source discovery with scoring and full metadata
       - find_logo_urls(domain): Legacy remote-URL view of candidates
       - fetch_best_candidate(candidates): Candidate-aware selection; uses embedded inline SVG directly
       - fetch_best_logo(logo_urls): Legacy URL-based fetching
       - process_image(image, output_format, resize_to): Modern PIL processing with LANCZOS resampling
-      - get_customer_logo(domain, output_format, resize_to): Main async orchestration method
+      - get_customer_logo(domain, output_format, resize_to): Main async method returning structured LogoResult
       - _check_manifest(): Web App Manifest parsing for icon discovery
       - _get_fallback_icons(): Common file location checks
       - _validate_icon(): Context-aware aspect ratio and size validation
