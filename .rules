@@ -1,12 +1,12 @@
 Project: logo-hunter (Python package to discover and process website logos)
 
 Languages
-- Python 3.8+
+- Python 3.12+
 
 Package/Build Tools
-- Packaging: pyproject.toml using hatchling build backend (modern uv-compatible)
-- Test runner: Python unittest with IsolatedAsyncioTestCase for async tests
-- Logging: Python standard logging (basicConfig at DEBUG)
+- Packaging: pyproject.toml using uv_build backend
+- Test runner: pytest with unittest.IsolatedAsyncioTestCase for async tests
+- Logging: Python standard logging (INFO default, DEBUG for details)
 
 Major Libraries (runtime)
 - httpx: Async HTTP client for high-performance requests
@@ -17,57 +17,58 @@ Major Libraries (runtime)
 Project Structure
 - pyproject.toml: Package metadata with hatchling build backend and declared dependencies
 - LICENSE: MIT license (aligned with pyproject.toml)
-- README.md: Comprehensive documentation with async/sync examples
-- example.py: Demo script showing async/sync usage patterns and batch processing
-- logohunter/
-  - __init__.py: package init (empty)
+- README.md: Comprehensive documentation with library and CLI examples
+- src/logohunter/
+  - __init__.py: top-level API exports
   - hunter.py: main library module (modernized)
-    - class Icon: NamedTuple for favicon metadata (url, width, height, format, context, score)
+    - class Icon: NamedTuple for logo candidates (URL or inline SVG, dimensions, context, source, score)
     - class LogoHunter: Async-first implementation with comprehensive discovery
-      - find_logo_urls(domain): Multi-source discovery with scoring system
-      - fetch_best_logo(logo_urls): Sequential validation with quality checks
+      - find_logo_candidates(domain): Multi-source discovery with scoring and full metadata
+      - find_logo_urls(domain): Legacy remote-URL view of candidates
+      - fetch_best_candidate(candidates): Candidate-aware selection; uses embedded inline SVG directly
+      - fetch_best_logo(logo_urls): Legacy URL-based fetching
       - process_image(image, output_format, resize_to): Modern PIL processing with LANCZOS resampling
       - get_customer_logo(domain, output_format, resize_to): Main async orchestration method
       - _check_manifest(): Web App Manifest parsing for icon discovery
       - _get_fallback_icons(): Common file location checks
-      - _validate_icon(): Aspect ratio and size validation
-      - _calculate_score(): Comprehensive scoring (format, size, context, penalties)
-      - _find_logo_images_by_class_id(): Logo detection via class/ID patterns (logo, icon, brand, etc.)
+      - _validate_icon(): Context-aware aspect ratio and size validation
+      - _find_inline_svgs_by_context(): Inline SVG detection in logo/branding containers
+      - _find_logo_images_by_class_id(): Raster logo detection via class/ID patterns
       - _find_logo_images_by_keyword(): Logo keyword detection in img filename, class, id, alt attributes
+  - rules/utils.py: Shared token and logo-context matching helpers for scoring rules
   - test_hunter.py: Comprehensive async test suite with mocking
 
 How Things Work (key components)
 - Discovery: Multi-source strategy with manifest, HTML parsing, and fallback locations
 - Parsing: selectolax.parser.HTMLParser for HTML + JSON parsing for manifests
-- Scoring: Comprehensive system prioritizing SVG>PNG>WebP>ICO, size, context, aspect ratio
-- Logo Detection: Class/ID pattern matching + keyword detection in img attributes with smart deduplication
-- Selection: Sequential validation with quality checks, aspect ratio limits, size constraints
+- Scoring: Rule-based system using source priors, semantic ancestor context, dimensions, and SVG content
+- Logo Detection: Inline SVG containers + class/ID patterns + keyword detection with content-hash deduplication
+- Selection: Candidate-aware sequential validation with context-sensitive aspect ratio limits
 - Processing: Modern PIL with LANCZOS resampling, RGBA->RGB conversion for JPEG, format validation
 - Error handling: Async-safe logging, graceful degradation, validation cascade
 - Logging: INFO for discovery results (count, list, selection), DEBUG for processing details
 - Custom logger support: Optional logger parameter in main method for controlled output
 
 Logo Sources Searched (Priority Order)
+- Inline SVG logos in site-logo/logo/brand containers; serialized with namespaces and absolute references
 - Web App Manifest (/manifest.json or <link rel="manifest">) - icons array with SVG/largest preference
 - Apple Touch Icons (rel=apple-touch-icon) - 180x180 default, sizes attribute parsing
-- Open Graph/Social Media (og:image, twitter:image) - large branded images
 - Standard Favicon Declarations (rel=icon with SVG priority, sizes attribute)
+- Open Graph/Social Media (og:image, twitter:image) - large branded images with penalties
 - Logo Class/ID Detection - <img> tags within elements with logo-related class/ID patterns
-- Logo Keyword Detection - <img> tags with "logo" in filename, class, id, or alt attributes (upgrades context)
+- Logo Keyword Detection - <img> tags with "logo" in filename, class, id, or alt attributes
 - Common File Location Fallbacks (/favicon.svg, /logo.svg, /favicon-512x512.png, /favicon.ico)
-- Size extraction from sizes attribute, filename patterns, manifest metadata, and img attributes
+- Size extraction from sizes attribute, filename patterns, SVG viewBox, manifest metadata, and img attributes
 
 Testing
-- Run tests: python -m unittest (from src/logo_hunter directory)
-- Async tests use unittest.IsolatedAsyncioTestCase
-- Comprehensive test coverage: scoring system, manifest parsing, fallback locations, validation
+- Run tests: uv run pytest -q
+- Async tests use unittest.IsolatedAsyncioTestCase and pytest-asyncio
+- Coverage includes scoring, inline SVG extraction/deduplication, manifest parsing, fallbacks, validation, and HTTP errors
 - Mocks httpx.AsyncClient and PIL operations
-- Tests cover async LogoHunter implementation
 
 Performance Features
 - Async/await throughout for non-blocking I/O
-- Concurrent logo fetching with semaphore limits (priority-ordered processing)
-- Connection pooling via httpx.AsyncClient
+- Priority-ordered candidate fetching with connection pooling via httpx.AsyncClient
 - Fast HTML parsing with selectolax
 - Comprehensive scoring system (format priority, size, context, aspect ratio)
 - Smart deduplication and validation-based selection
@@ -86,14 +87,14 @@ CLI Tool
 Build/Packaging & Deployment
 - Build: uv build (uses hatchling backend)
 - Dependencies and dev tools properly configured in pyproject.toml
-- Python 3.8+ requirement (uses modern union syntax: str | None)
+- Python 3.12+ requirement (uses modern union syntax: str | None)
 - Includes development tools: black, ruff, mypy, pytest with async support
 
 Style & Guidelines
 - Async-only design (no sync wrappers)
-- Type hints using modern union syntax (Python 3.8+)
-- Proper error handling without exceptions for missing logos
-- Sequential processing without validation (respects scoring order)
+- Type hints using modern union syntax (Python 3.12+)
+- Proper error handling without exceptions for missing logos; expose discovery errors on last_error
+- Sequential candidate processing in score order with validation
 - Modern PIL resampling methods (LANCZOS vs deprecated ANTIALIAS)
 - Controlled logging: INFO for results, DEBUG for details, optional custom logger parameter
 - CLI interface with Rich formatting for beautiful terminal output and detailed analysis

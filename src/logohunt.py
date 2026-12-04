@@ -11,18 +11,15 @@ import asyncio
 import logging
 import sys
 from pathlib import Path
-from typing import List
 
+from rich.columns import Columns
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.table import Table
 from rich.tree import Tree
-from rich.text import Text
-from rich.columns import Columns
-from rich.align import Align
 
-from logohunter import LogoHunter, Icon
+from logohunter import Icon, LogoHunter
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -65,12 +62,15 @@ def create_candidate_panel(icon: Icon, rank: int) -> Panel:
     # Main info
     title = f"#{rank} • Score: {icon.score} • {icon.format.upper()}{dimensions}"
 
-    # URL (truncated if too long)
-    url = icon.url
+    # URL or inline content description (truncated if too long)
+    url = icon.url or f"inline SVG • {len(icon.inline_svg)} bytes"
     if len(url) > 80:
         url = url[:40] + "..." + url[-37:]
 
-    content = f"[link]{url}[/link]"
+    if icon.url:
+        content = f"[link]{url}[/link]"
+    else:
+        content = url
 
     # Add context if available
     context_parts = []
@@ -95,23 +95,25 @@ def create_candidate_panel(icon: Icon, rank: int) -> Panel:
     return Panel(content, title=title, border_style=border_style, padding=(0, 1))
 
 
-async def discover_logos(domain: str, console: Console) -> List[Icon]:
-    """Discover logos for a domain and return the list of candidates."""
+async def discover_logos(
+    domain: str, console: Console
+) -> tuple[list[Icon], str | None]:
+    """Discover logos for a domain and return candidates and discovery error."""
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
         console=console,
         transient=True,
     ) as progress:
-        task = progress.add_task(f"Discovering logos for {domain}...", total=None)
+        progress.add_task(f"Discovering logos for {domain}...", total=None)
 
         hunter = LogoHunter()
         logo_candidates = await hunter.find_logo_candidates(domain)
 
-    return logo_candidates
+    return logo_candidates, hunter.last_error
 
 
-def display_candidates(candidates: List[Icon], console: Console) -> None:
+def display_candidates(candidates: list[Icon], console: Console) -> None:
     """Display all candidates with rich formatting."""
     if not candidates:
         console.print("[red]❌ No logo candidates found[/red]")
@@ -138,13 +140,13 @@ def display_candidates(candidates: List[Icon], console: Console) -> None:
 
 
 def display_detailed_scoring(
-    candidates: List[Icon], console: Console, show_all: bool = False
+    candidates: list[Icon], console: Console, show_all: bool = False
 ) -> None:
     """Display detailed scoring for top candidates."""
     if not candidates:
         return
 
-    console.print(f"\n[bold yellow]🎯 Detailed Scoring Analysis[/bold yellow]")
+    console.print("\n[bold yellow]🎯 Detailed Scoring Analysis[/bold yellow]")
 
     # Show detailed scoring for top 3 (or all if requested)
     show_count = len(candidates) if show_all else min(3, len(candidates))
@@ -163,7 +165,7 @@ def display_detailed_scoring(
 
 
 async def fetch_best_logo(
-    candidates: List[Icon], domain: str, save_dir: str | None, console: Console
+    candidates: list[Icon], domain: str, save_dir: str | None, console: Console
 ) -> None:
     """Fetch and optionally save the best logo."""
     if not candidates:
@@ -175,20 +177,17 @@ async def fetch_best_logo(
         console=console,
         transient=True,
     ) as progress:
-        task = progress.add_task("Fetching best logo...", total=None)
-
-        # Get URLs from top candidates (highest score first)
-        candidate_urls = [icon.url for icon in candidates]
+        progress.add_task("Fetching best logo...", total=None)
 
         hunter = LogoHunter()
-        best_logo = await hunter.fetch_best_logo(candidate_urls)
+        best_logo = await hunter.fetch_best_candidate(candidates)
 
     if not best_logo:
         console.print("[red]❌ Could not fetch any of the candidate logos[/red]")
         return
 
     # Success message
-    console.print(f"\n[bold green]✅ Successfully fetched logo[/bold green]")
+    console.print("\n[bold green]✅ Successfully fetched logo[/bold green]")
 
     # Show details - handle both PIL Image and SVG string
     details_table = Table(show_header=False, box=None, padding=(0, 1))
@@ -219,7 +218,7 @@ async def fetch_best_logo(
             console=console,
             transient=True,
         ) as progress:
-            task = progress.add_task("Saving logo...", total=None)
+            progress.add_task("Saving logo...", total=None)
 
             # Determine output directory
             if save_dir:
@@ -297,11 +296,16 @@ Examples:
 
     try:
         # Discover logo candidates
-        candidates = await discover_logos(args.domain, console)
+        candidates, discovery_error = await discover_logos(args.domain, console)
 
         if not candidates:
+            if discovery_error:
+                console.print(f"[red]❌ {discovery_error}[/red]")
             console.print("[red]❌ No logo candidates found[/red]")
             return
+
+        if discovery_error:
+            console.print(f"[yellow]Warning: {discovery_error}[/yellow]")
 
         # Display candidates
         display_candidates(candidates, console)

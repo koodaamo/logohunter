@@ -10,6 +10,7 @@ An async Python library and CLI for discovering and processing high-quality cust
 
 - Async discovery with httpx and selectolax (fast, non-blocking)
 - Multi-source discovery:
+  - Inline SVG logos in logo/branding containers
   - Web App Manifest icons
   - Apple Touch icons
   - Standard favicon declarations (including SVG)
@@ -102,13 +103,15 @@ logohunt github.com --verbose
 Example CLI output (truncated):
 
 ```
-LogoHunt • Analyzing github.com
+LogoHunt • Analyzing example.com
 
-📊 Found 5 logo candidates
-#1 • Score: 1240 • SVG
-https://github.com/favicon.svg
-#2 • Score: 860 • PNG (180×180)
-https://github.com/apple-touch-icon.png
+📊 Found 3 logo candidates
+#1 • Score: 400 • SVG (200×24)
+inline SVG • 3813 bytes
+#2 • Score: 280 • SVG (309×70)
+inline SVG • 3158 bytes
+#3 • Score: 100 • PNG
+https://example.com/favicon.png
 ...
 ✅ Successfully fetched logo
 💾 Saved to: /path/to/logos/logo.svg
@@ -119,16 +122,19 @@ https://github.com/apple-touch-icon.png
 
 LogoHunter collects potential logo icons from multiple sources:
 
-1. Web App Manifest (`<link rel="manifest" href="...">` → `icons` array)
-2. Apple Touch icons (`<link rel="apple-touch-icon" ...>`, including precomposed)
-3. Standard favicon declarations (`<link rel="icon" ...>`, SVG preferred when available)
-4. Social/preview images (`og:image`, `twitter:image`) with penalties applied via scoring
-5. Heuristics for DOM images that look like logos
-   - Looks for `img` elements in containers with classes/ids like `logo`, `brand`, `header-logo`, `site-logo`, `navbar-brand`, etc.
+1. Inline SVG logos in containers with classes/ids like `site-logo`, `logo`, `brand`, `header-logo`, and `navbar-brand`
+2. Web App Manifest (`<link rel="manifest" href="...">` → `icons` array)
+3. Apple Touch icons (`<link rel="apple-touch-icon" ...>`, including precomposed)
+4. Standard favicon declarations (`<link rel="icon" ...>`, SVG preferred when available)
+5. Social/preview images (`og:image`, `twitter:image`) with penalties applied via scoring
+6. Heuristics for DOM images that look like logos
+   - Looks for `img` elements in logo-related containers
    - Also considers `alt`, `class`, `id`, and filename keywords containing `logo`
-6. Common fallback paths like `/favicon.svg`, `/logo.svg`, `/favicon.ico`, etc.
+7. Common fallback paths like `/favicon.svg`, `/logo.svg`, `/favicon.ico`, etc.
 
-All discovered candidates are de-duplicated and then scored.
+Inline SVG candidates are serialized directly from the DOM. Width and height are read from attributes or `viewBox`. Relative `href` references inside the SVG are converted to absolute URLs. Identical inline SVGs are de-duplicated by content hash.
+
+All discovered candidates are de-duplicated and then scored. Candidates keep source metadata so inline logos, favicons, manifest icons, social images, and fallback images can receive different priors.
 
 
 ## Scoring System (Rule-based)
@@ -142,11 +148,11 @@ Scoring is modular and data-driven:
 Examples of current rules and weights (abbreviated):
 
 - HTML bonuses (`rules/html/bonuses.txt`):
-  - +100 logo_in_filename, +100 logo_in_css_classes, +100 logo_in_element_id, +40 logo_in_alt_text
-  - +80 header_proximity, +80 parent_logo_context, +50 brand_keywords
+  - +160 strong_site_logo_context, +100 logo_in_filename, +100 logo_in_css_classes, +100 logo_in_element_id
+  - +80 header_proximity, +80 parent_logo_context, +80 home_link_context, +50 brand_keywords
 - HTML penalties (`rules/html/penalties.txt`):
-  - -200 social_media_context, -200 single_color_svg, -150 generic_image_names
-  - -100 deep_dom_nesting, -75 advertisement_context, -60 content_area_context
+  - -200 social_media_context, -150 generic_image_names, -100 deep_dom_nesting
+  - -75 advertisement_context, -60 content_area_context, -40 single_color_svg
 - Dimension rules (`rules/dimensions/*.txt`):
   - +60 apple_touch_icon_sizes
   - -300 social_media_dimensions, -200 banner_dimensions, -150 very_small_images
@@ -164,13 +170,18 @@ Instantiate the hunter and use its async methods.
   - Returns image bytes. If the best logo is SVG, returns the raw SVG bytes.
 
 - `await hunter.find_logo_urls(domain) -> list[str]`
-  - Returns a list of candidate logo URLs sorted by score (best first).
+  - Returns a list of remote candidate logo URLs sorted by score (best first).
+  - Inline SVG candidates have no URL and are not included. Use `find_logo_candidates()` for complete results.
 
 - `await hunter.find_logo_candidates(domain) -> list[Icon]`
-  - Returns full candidate objects with scoring details.
+  - Returns full candidate objects with scoring details, source metadata, and inline SVG content when present.
+
+- `await hunter.fetch_best_candidate(candidates) -> PIL.Image.Image | str | None`
+  - Fetches and validates the best workable candidate.
+  - Uses embedded SVG content directly for inline SVG candidates.
 
 - `await hunter.fetch_best_logo(urls) -> PIL.Image.Image | str | None`
-  - Fetches and validates the best workable logo from the provided URLs.
+  - Legacy URL-based fetching method. Prefer `fetch_best_candidate()` for new code.
   - Returns a PIL Image for raster formats, or an SVG string for vector logos.
 
 - `LogoHunter.process_image(image, output_format="PNG", resize_to=None) -> bytes`
@@ -211,7 +222,9 @@ MIT License - see LICENSE file for details.
 
 ## Changelog
 
-### 0.1.0
-- Initial async library and CLI
-- Modular rule-based scoring engine
-- Rich CLI for candidate inspection and saving
+See [CHANGES.md](CHANGES.md) for the complete release history. Current highlights:
+
+### 0.2.0
+- Inline SVG logo discovery and candidate-based fetching
+- Semantic scoring for logo containers, home links, headers, and BEM-style class names
+- Redirect-aware URL resolution and improved HTTP error reporting

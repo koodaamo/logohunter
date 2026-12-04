@@ -2,10 +2,10 @@
 
 import importlib
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, List, Tuple, Dict
-from PIL import Image
 
+from PIL import Image
 
 logger = logging.getLogger(__name__)
 
@@ -14,8 +14,8 @@ class ScoringEngine:
     """Main scoring engine that loads and applies all scoring rules."""
 
     def __init__(self):
-        self.rules: List[Tuple[Callable, str, int]] = []
-        self.rule_values: Dict[str, int] = {}
+        self.rules: list[tuple[Callable, str, int]] = []
+        self.rule_values: dict[str, int] = {}
         self._load_all_rules()
 
     def _load_all_rules(self):
@@ -62,11 +62,11 @@ class ScoringEngine:
                         f"Could not load penalty rules from {penalty_module_path}: {e}"
                     )
 
-    def _load_rule_values(self, values_file: Path) -> Dict[str, int]:
+    def _load_rule_values(self, values_file: Path) -> dict[str, int]:
         """Load rule values from a text file."""
         values = {}
         try:
-            with open(values_file, "r") as f:
+            with open(values_file) as f:
                 for line in f:
                     line = line.strip()
                     if line and not line.startswith("#"):
@@ -79,7 +79,7 @@ class ScoringEngine:
         return values
 
     def _load_rules_from_module(
-        self, module, category: str, rule_type: str, rule_values: Dict[str, int]
+        self, module, category: str, rule_type: str, rule_values: dict[str, int]
     ):
         """Load all rule functions from a module."""
         for attr_name in dir(module):
@@ -109,9 +109,9 @@ class ScoringEngine:
         alt_text: str,
         css_classes: str,
         element_id: str,
-        parent_classes: List[str],
+        parent_classes: list[str],
         **kwargs,
-    ) -> Tuple[int, List[Tuple[str, int]]]:
+    ) -> tuple[int, list[tuple[str, int]]]:
         """
         Calculate cumulative score by applying all rules.
 

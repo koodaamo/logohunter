@@ -4,9 +4,9 @@ Expose primary classes/functions for convenient imports:
     from logohunter import LogoHunter, Icon, get_scoring_engine
 """
 
-from importlib.metadata import version, PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, version
 
-from .hunter import LogoHunter, Icon
+from .hunter import Icon, LogoHunter
 from .scoring import get_scoring_engine
 
 __all__ = [

@@ -1,4 +1,4 @@
-import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -10,8 +10,8 @@ import httpx
 from PIL import Image
 from selectolax.parser import HTMLParser, Node
 
+from .rules.utils import has_strong_logo_context
 from .scoring import get_scoring_engine
-
 
 # Set up logging
 logging.basicConfig(level=logging.INFO)
@@ -19,18 +19,38 @@ logger = logging.getLogger(__name__)
 
 
 class Icon(NamedTuple):
-    """Represents a favicon/icon with its properties."""
+    """Represents a logo/icon candidate with its properties."""
 
-    url: str
-    width: int
-    height: int
-    format: str
+    url: str = ""
+    width: int = 0
+    height: int = 0
+    format: str = ""
     alt_text: str = ""
     css_classes: str = ""
     element_id: str = ""
     parent_classes: list[str] = []
     score: int = 0
     rule_details: list = []
+    source_type: str = "unknown"
+    source_context: str = ""
+    inline_svg: str = ""
+    parent_ids: list[str] = []
+    parent_tags: list[str] = []
+    parent_title: str = ""
+    parent_rel: str = ""
+    home_link: bool = False
+    content_hash: str = ""
+
+
+class ElementContext(NamedTuple):
+    """HTML context inherited from an element's ancestors."""
+
+    parent_classes: list[str]
+    parent_ids: list[str]
+    parent_tags: list[str]
+    parent_title: str
+    parent_rel: str
+    home_link: bool
 
 
 class LogoHunter:
@@ -67,40 +87,92 @@ class LogoHunter:
         r"(?P<width>\d{2,4})x(?P<height>\d{2,4})", flags=re.IGNORECASE
     )
 
-    # Default headers to avoid bot detection
+    # Default headers modeled on a current browser
     DEFAULT_HEADERS: dict[str, str] = {
         "User-Agent": (
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/91.0.4472.124 Safari/537.36"
-        )
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            "Version/18.1 Safari/605.1.15"
+        ),
+        "Accept": (
+            "text/html,application/xhtml+xml,application/xml;q=0.9,"
+            "image/avif,image/webp,image/png,image/svg+xml,*/*;q=0.8"
+        ),
+        "Accept-Language": "en-US,en;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
     }
+
+    INLINE_SVG_CONTEXT_PATTERNS: list[str] = [
+        "header-logo",
+        "site-logo",
+        "company-logo",
+        "navbar-brand",
+        "logo-img",
+        "brand-img",
+        "site-icon",
+        "brand",
+        "logo",
+    ]
+
+    def __init__(self) -> None:
+        self.last_error: str | None = None
+
+    @staticmethod
+    def _scoring_kwargs(
+        icon: Icon,
+        img: Image.Image | None,
+        width: int,
+        height: int,
+        svg_content: str,
+    ) -> dict:
+        """Build the complete scoring context for a candidate."""
+        return {
+            "img": img,
+            "width": width,
+            "height": height,
+            "url": icon.url,
+            "alt_text": icon.alt_text,
+            "css_classes": icon.css_classes,
+            "element_id": icon.element_id,
+            "parent_classes": icon.parent_classes,
+            "svg_content": svg_content,
+            "parent_ids": icon.parent_ids,
+            "parent_tags": icon.parent_tags,
+            "parent_title": icon.parent_title,
+            "parent_rel": icon.parent_rel,
+            "home_link": icon.home_link,
+            "source_type": icon.source_type,
+            "source_context": icon.source_context,
+        }
 
     async def _calculate_score_with_rules(
         self, icon: Icon, client: httpx.AsyncClient
     ) -> tuple[int, list]:
         """Calculate score using rule-based scoring system."""
         try:
-            # Load the image to get actual dimensions
-            response = await client.get(icon.url, headers=self.DEFAULT_HEADERS)
-            img_data = response.content
-
-            # Handle SVG content specially
             svg_content = ""
             img = None
             actual_width = icon.width
             actual_height = icon.height
 
-            content_type = response.headers.get("Content-Type", "")
-            if "svg" in content_type:
-                # For SVG, store content and use default dimensions
-                svg_content = img_data.decode("utf-8")
-                actual_width = icon.width or 100
-                actual_height = icon.height or 100
+            if icon.inline_svg:
+                svg_content = icon.inline_svg
             else:
-                # For raster images, load with PIL
-                img = Image.open(BytesIO(img_data))
-                actual_width, actual_height = img.size
+                # Load the image to get actual dimensions
+                response = await client.get(icon.url, headers=self.DEFAULT_HEADERS)
+                response.raise_for_status()
+                img_data = response.content
+
+                content_type = response.headers.get("Content-Type", "")
+                if "svg" in content_type:
+                    # For SVG, store content and use default dimensions
+                    svg_content = img_data.decode("utf-8")
+                    actual_width = icon.width or 100
+                    actual_height = icon.height or 100
+                else:
+                    # For raster images, load with PIL
+                    img = Image.open(BytesIO(img_data))
+                    actual_width, actual_height = img.size
 
             # Use actual dimensions from image, fallback to HTML attributes
             width = actual_width if actual_width else icon.width
@@ -108,53 +180,82 @@ class LogoHunter:
 
             scoring_engine = get_scoring_engine()
             score, rule_details = scoring_engine.calculate_score(
-                img=img,
-                width=width,
-                height=height,
-                url=icon.url,
-                alt_text=icon.alt_text,
-                css_classes=icon.css_classes,
-                element_id=icon.element_id,
-                parent_classes=icon.parent_classes,
-                svg_content=svg_content,
+                **self._scoring_kwargs(icon, img, width, height, svg_content)
             )
 
+            label = icon.url or "inline SVG"
             logger.debug(
-                f"Scored icon {icon.url}: {score} points from {len(rule_details)} rules"
+                f"Scored icon {label}: {score} points from {len(rule_details)} rules"
             )
             return score, rule_details
 
         except Exception as e:
-            logger.debug(f"Error scoring icon {icon.url}: {e}")
+            label = icon.url or "inline SVG"
+            logger.debug(f"Error scoring icon {label}: {e}")
             # Fallback to basic scoring without image loading
             scoring_engine = get_scoring_engine()
             score, rule_details = scoring_engine.calculate_score(
-                img=None,
-                width=icon.width,
-                height=icon.height,
-                url=icon.url,
-                alt_text=icon.alt_text,
-                css_classes=icon.css_classes,
-                element_id=icon.element_id,
-                parent_classes=icon.parent_classes,
-                svg_content="",
+                **self._scoring_kwargs(
+                    icon, None, icon.width, icon.height, icon.inline_svg
+                )
             )
             return score, rule_details
 
     @staticmethod
-    def _get_parent_classes(element: Node) -> list[str]:
-        """Extract class names from all parent elements up to document root."""
+    def _get_parent_context(element: Node) -> ElementContext:
+        """Extract semantic context from all parent elements up to document root."""
         parent_classes = []
+        parent_ids = []
+        parent_tags = []
+        parent_title = ""
+        parent_rel = ""
+        home_link = False
         current = element.parent
 
         while current is not None:
-            if hasattr(current, "attributes") and current.attributes:
-                class_attr = current.attributes.get("class", "")
-                if class_attr:
-                    parent_classes.append(class_attr)
+            attributes = getattr(current, "attributes", {}) or {}
+            tag = (getattr(current, "tag", "") or "").lower()
+
+            if tag:
+                parent_tags.append(tag)
+
+            class_attr = attributes.get("class", "")
+            if class_attr:
+                parent_classes.append(class_attr)
+
+            id_attr = attributes.get("id", "")
+            if id_attr:
+                parent_ids.append(id_attr)
+
+            title_attr = attributes.get("title", "") or attributes.get("aria-label", "")
+            if title_attr and not parent_title:
+                parent_title = title_attr
+
+            rel_attr = attributes.get("rel", "")
+            if rel_attr and not parent_rel:
+                parent_rel = rel_attr
+
+            if tag == "a":
+                href = attributes.get("href", "").strip()
+                rel_tokens = set(rel_attr.lower().split())
+                if "home" in rel_tokens or href == "/":
+                    home_link = True
+
             current = current.parent
 
-        return parent_classes
+        return ElementContext(
+            parent_classes,
+            parent_ids,
+            parent_tags,
+            parent_title,
+            parent_rel,
+            home_link,
+        )
+
+    @staticmethod
+    def _get_parent_classes(element: Node) -> list[str]:
+        """Extract class names from all parent elements up to document root."""
+        return LogoHunter._get_parent_context(element).parent_classes
 
     @staticmethod
     async def _check_manifest(
@@ -178,7 +279,7 @@ class LogoHunter:
                 if src.startswith("//"):
                     src = f"https:{src}"
                 elif not src.startswith("http"):
-                    src = urljoin(f"https://{domain}", src)
+                    src = urljoin(manifest_url, src)
 
                 # Get dimensions
                 sizes = icon_info.get("sizes", "")
@@ -203,9 +304,17 @@ class LogoHunter:
 
                 # Check purpose (prioritize "any" or "maskable")
                 purpose = icon_info.get("purpose", "any")
-                # context_bonus = 250 if purpose in ["any", "maskable"] else 200
+                base_score = 220 if purpose in ["any", "maskable"] else 200
 
-                icon = Icon(src, width, height, format_ext)
+                icon = Icon(
+                    src,
+                    width,
+                    height,
+                    format_ext,
+                    score=base_score,
+                    source_type="manifest",
+                    source_context="manifest",
+                )
                 icons.append(icon)
 
         except Exception as e:
@@ -214,10 +323,12 @@ class LogoHunter:
         return icons
 
     @staticmethod
-    async def _get_fallback_icons(domain: str, client: httpx.AsyncClient) -> list[Icon]:
+    async def _get_fallback_icons(
+        domain: str, client: httpx.AsyncClient, base_url: str | None = None
+    ) -> list[Icon]:
         """Check common fallback locations for icons."""
         icons = []
-        base_url = f"https://{domain}"
+        base_url = base_url or f"https://{domain}"
 
         for path in LogoHunter.FALLBACK_LOCATIONS:
             try:
@@ -242,7 +353,15 @@ class LogoHunter:
                     if "apple-touch-icon" in path and width == 0:
                         width = height = 180
 
-                    icon = Icon(str(response.url), width, height, format_ext)
+                    icon = Icon(
+                        str(response.url),
+                        width,
+                        height,
+                        format_ext,
+                        score=25,
+                        source_type="fallback",
+                        source_context=path,
+                    )
                     icons.append(icon)
 
             except Exception as e:
@@ -299,12 +418,199 @@ class LogoHunter:
         return 0, 0
 
     @staticmethod
-    async def _find_icons_from_html(
-        domain: str, html_content: str, client: httpx.AsyncClient
-    ) -> list[Icon]:
-        """Parse HTML and extract icon/logo URLs."""
+    def _parse_svg_dimension(value: str | None) -> int:
+        """Parse an SVG length value into pixels when possible."""
+        if not value or "%" in value:
+            return 0
+
+        match = re.match(r"^\s*(\d+(?:\.\d+)?)(?:px)?\s*$", value)
+        if not match:
+            return 0
+
+        return int(round(float(match.group(1))))
+
+    @staticmethod
+    def _extract_svg_dimensions(element: Node) -> tuple[int, int]:
+        """Extract SVG dimensions from width, height, or viewBox attributes."""
+        width = LogoHunter._parse_svg_dimension(element.attributes.get("width"))
+        height = LogoHunter._parse_svg_dimension(element.attributes.get("height"))
+
+        if width and height:
+            return width, height
+
+        viewbox = element.attributes.get("viewBox", "") or element.attributes.get(
+            "viewbox", ""
+        )
+        parts = re.split(r"[\s,]+", viewbox.strip())
+        if len(parts) == 4:
+            try:
+                viewbox_width = int(round(float(parts[2])))
+                viewbox_height = int(round(float(parts[3])))
+                width = width or viewbox_width
+                height = height or viewbox_height
+            except ValueError:
+                pass
+
+        return width, height
+
+    @staticmethod
+    def _normalize_inline_svg(svg: Node, base_url: str) -> str:
+        """Serialize an inline SVG and prepare it for standalone use."""
+        content = (svg.html or "").strip()
+        if not content.startswith("<svg"):
+            return ""
+
+        def absolutize_reference(match: re.Match[str]) -> str:
+            attribute = match.group(1)
+            quote = match.group(2)
+            value = match.group(3)
+            if value.startswith(("#", "data:", "http://", "https://")):
+                return match.group(0)
+            if value.startswith("//"):
+                absolute_url = f"https:{value}"
+            else:
+                absolute_url = urljoin(base_url, value)
+            return f"{attribute}={quote}{absolute_url}{quote}"
+
+        content = re.sub(
+            r"\b((?:xlink:)?href)\s*=\s*([\"'])([^\"']+)\2",
+            absolutize_reference,
+            content,
+            flags=re.IGNORECASE,
+        )
+
+        opening_tag = re.match(r"(?is)^<svg\b([^>]*)>", content)
+        if not opening_tag:
+            return ""
+
+        attributes = opening_tag.group(1)
+        insertions = []
+        if not re.search(r"\bxmlns\s*=", attributes, flags=re.IGNORECASE):
+            insertions.append('xmlns="http://www.w3.org/2000/svg"')
+        if "xlink:" in content and not re.search(
+            r"\bxmlns:xlink\s*=", attributes, flags=re.IGNORECASE
+        ):
+            insertions.append('xmlns:xlink="http://www.w3.org/1999/xlink"')
+
+        if insertions:
+            content = re.sub(
+                r"(?is)^<svg\b",
+                "<svg " + " ".join(insertions),
+                content,
+                count=1,
+            )
+
+        return content
+
+    @staticmethod
+    def _hash_svg_content(content: str) -> str:
+        """Create a stable deduplication hash for SVG markup."""
+        normalized = re.sub(r"\s+", " ", content).strip()
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _create_inline_svg_icon(
+        svg: Node, base_url: str, source_context: str
+    ) -> Icon | None:
+        """Create a candidate from an inline SVG element."""
+        content = LogoHunter._normalize_inline_svg(svg, base_url)
+        if not content:
+            return None
+
+        width, height = LogoHunter._extract_svg_dimensions(svg)
+        context = LogoHunter._get_parent_context(svg)
+
+        svg_title = ""
+        title_element = svg.css_first("title")
+        if title_element is not None:
+            svg_title = (title_element.text() or "").strip()
+
+        alt_text = (
+            svg.attributes.get("aria-label", "")
+            or svg.attributes.get("title", "")
+            or svg_title
+            or context.parent_title
+        )
+
+        return Icon(
+            "",
+            width,
+            height,
+            "svg",
+            alt_text,
+            svg.attributes.get("class", ""),
+            svg.attributes.get("id", ""),
+            context.parent_classes,
+            source_type="inline-svg",
+            source_context=source_context,
+            inline_svg=content,
+            parent_ids=context.parent_ids,
+            parent_tags=context.parent_tags,
+            parent_title=context.parent_title,
+            parent_rel=context.parent_rel,
+            home_link=context.home_link,
+            content_hash=LogoHunter._hash_svg_content(content),
+        )
+
+    @staticmethod
+    def _find_inline_svgs_by_context(tree: HTMLParser, base_url: str) -> list[Icon]:
+        """Find inline SVG elements in logo-like containers."""
         icons = []
-        base_url = f"https://{domain}"
+        seen_hashes = set()
+
+        def add_svg(svg: Node, source_context: str) -> None:
+            icon = LogoHunter._create_inline_svg_icon(svg, base_url, source_context)
+            if icon is None or icon.content_hash in seen_hashes:
+                return
+            seen_hashes.add(icon.content_hash)
+            icons.append(icon)
+
+        try:
+            for pattern in LogoHunter.INLINE_SVG_CONTEXT_PATTERNS:
+                elements = tree.css(f'[class*="{pattern}"]') + tree.css(
+                    f'[id*="{pattern}"]'
+                )
+
+                for element in elements:
+                    if element.tag == "svg":
+                        add_svg(element, pattern)
+                    else:
+                        for svg in element.css("svg"):
+                            add_svg(svg, pattern)
+
+            for svg in tree.css("svg"):
+                icon = LogoHunter._create_inline_svg_icon(svg, base_url, "svg-keyword")
+                if icon is None or icon.content_hash in seen_hashes:
+                    continue
+
+                searchable_text = " ".join(
+                    [
+                        icon.css_classes,
+                        icon.element_id,
+                        icon.alt_text,
+                        " ".join(icon.parent_classes),
+                        " ".join(icon.parent_ids),
+                    ]
+                ).lower()
+                if "logo" in searchable_text or "brand" in searchable_text:
+                    seen_hashes.add(icon.content_hash)
+                    icons.append(icon)
+
+        except Exception as e:
+            logger.debug(f"Error in inline SVG search: {e}")
+
+        return icons
+
+    @staticmethod
+    async def _find_icons_from_html(
+        domain: str,
+        html_content: str,
+        client: httpx.AsyncClient,
+        base_url: str | None = None,
+    ) -> list[Icon]:
+        """Parse HTML and extract icon/logo candidates."""
+        icons = []
+        base_url = base_url or f"https://{domain}"
 
         try:
             tree = HTMLParser(html_content)
@@ -358,7 +664,15 @@ class LogoHunter:
                         else ""
                     )
 
-                    icon = Icon(href, width, height, format_ext)
+                    icon = Icon(
+                        href,
+                        width,
+                        height,
+                        format_ext,
+                        score=base_score,
+                        source_type=context,
+                        source_context=context,
+                    )
                     icons.append(icon)
                     logger.debug(f"Found {context} icon: {href} ({width}x{height})")
 
@@ -366,16 +680,82 @@ class LogoHunter:
             logo_icons = LogoHunter._find_logo_images_by_class_id(tree, base_url)
             icons.extend(logo_icons)
 
+            # Search for inline SVG logos
+            inline_svg_icons = LogoHunter._find_inline_svgs_by_context(tree, base_url)
+            icons.extend(inline_svg_icons)
+
         except Exception as e:
             logger.error(f"HTML parsing failed for {domain}: {e}")
 
         return icons
 
     @staticmethod
+    def _create_dom_image_icon(
+        img: Node, base_url: str, source_context: str
+    ) -> Icon | None:
+        """Create a candidate from a DOM image element."""
+        src = img.attributes.get("src", "")
+        if not src or src.startswith("data:"):
+            return None
+
+        # Convert relative URLs to absolute
+        if src.startswith("//"):
+            src = f"https:{src}"
+        elif not src.startswith("http"):
+            src = urljoin(base_url, src)
+
+        context = LogoHunter._get_parent_context(img)
+        alt_text = img.attributes.get("alt", "") or context.parent_title
+        css_classes = img.attributes.get("class", "")
+        element_id = img.attributes.get("id", "")
+
+        width = height = 0
+        try:
+            if img.attributes.get("width"):
+                width = int(float(img.attributes.get("width", "0").replace("px", "")))
+            if img.attributes.get("height"):
+                height = int(float(img.attributes.get("height", "0").replace("px", "")))
+        except (ValueError, TypeError):
+            pass
+
+        parsed_url = urlparse(src)
+        path_parts = parsed_url.path.split(".")
+        format_ext = ""
+        if len(path_parts) > 1:
+            format_ext = path_parts[-1].lower()
+        elif "svg" in src.lower():
+            format_ext = "svg"
+        else:
+            for fmt in ["png", "jpg", "jpeg", "webp", "gif"]:
+                if fmt in src.lower():
+                    format_ext = fmt
+                    break
+
+        return Icon(
+            src,
+            width,
+            height,
+            format_ext,
+            alt_text,
+            css_classes,
+            element_id,
+            context.parent_classes,
+            source_type="dom-img",
+            source_context=source_context,
+            parent_ids=context.parent_ids,
+            parent_tags=context.parent_tags,
+            parent_title=context.parent_title,
+            parent_rel=context.parent_rel,
+            home_link=context.home_link,
+        )
+
+    @staticmethod
     def _find_logo_images_by_class_id(tree: HTMLParser, base_url: str) -> list[Icon]:
         """Find logo images by searching for elements with logo/icon class/ID patterns."""
         icons = []
-        found_data = {}  # Track URLs with their context to allow better context assignment
+        found_data = (
+            {}
+        )  # Track URLs with their context to allow better context assignment
 
         # Logo/icon class and ID patterns for img element detection
         logo_patterns = [
@@ -413,61 +793,11 @@ class LogoHunter:
                         img_elements.extend(element.css("img"))
 
                     for img in img_elements:
-                        src = img.attributes.get("src", "")
-                        if not src or src.startswith("data:"):
-                            continue
-
-                        # Convert relative URLs to absolute
-                        if src.startswith("//"):
-                            src = f"https:{src}"
-                        elif not src.startswith("http"):
-                            src = urljoin(base_url, src)
-
-                        # Extract HTML attributes
-                        alt_text = img.attributes.get("alt", "")
-                        css_classes = img.attributes.get("class", "")
-                        element_id = img.attributes.get("id", "")
-                        parent_classes = LogoHunter._get_parent_classes(img)
-
-                        # Extract dimensions from img attributes
-                        width = height = 0
-                        try:
-                            if img.attributes.get("width"):
-                                width = int(img.attributes.get("width", "0"))
-                            if img.attributes.get("height"):
-                                height = int(img.attributes.get("height", "0"))
-                        except (ValueError, TypeError):
-                            pass
-
-                        # Extract format from URL
-                        parsed_url = urlparse(src)
-                        path_parts = parsed_url.path.split(".")
-                        format_ext = ""
-                        if len(path_parts) > 1:
-                            format_ext = path_parts[-1].lower()
-                        elif "svg" in src.lower():
-                            format_ext = "svg"
-                        elif any(
-                            fmt in src.lower()
-                            for fmt in ["png", "jpg", "jpeg", "webp", "gif"]
-                        ):
-                            for fmt in ["png", "jpg", "jpeg", "webp", "gif"]:
-                                if fmt in src.lower():
-                                    format_ext = fmt
-                                    break
-
-                        # Create icon with full HTML context
-                        icon = Icon(
-                            src,
-                            width,
-                            height,
-                            format_ext,
-                            alt_text,
-                            css_classes,
-                            element_id,
-                            parent_classes,
+                        icon = LogoHunter._create_dom_image_icon(
+                            img, base_url, "logo-container"
                         )
-                        icons.append(icon)
+                        if icon is not None:
+                            icons.append(icon)
 
             # Also search for all img elements that have "logo" in their attributes
             logo_keyword_icons = LogoHunter._find_logo_images_by_keyword(
@@ -488,92 +818,26 @@ class LogoHunter:
         icons = []
 
         try:
-            # Find all img elements
-            all_imgs = tree.css("img")
-
-            for img in all_imgs:
-                src = img.attributes.get("src", "")
-                if not src or src.startswith("data:"):
+            for img in tree.css("img"):
+                icon = LogoHunter._create_dom_image_icon(img, base_url, "logo-keyword")
+                if icon is None:
                     continue
 
-                # Convert relative URLs to absolute
-                if src.startswith("//"):
-                    src = f"https:{src}"
-                elif not src.startswith("http"):
-                    src = urljoin(base_url, src)
-
-                # Extract HTML attributes
-                alt_text = img.attributes.get("alt", "")
-                css_classes = img.attributes.get("class", "")
-                element_id = img.attributes.get("id", "")
-                parent_classes = LogoHunter._get_parent_classes(img)
-
-                # Check if 'logo' appears in various attributes
-                has_logo_keyword = False
                 logo_sources = []
-
-                # Check filename
-                if "logo" in src.lower():
-                    has_logo_keyword = True
+                if "logo" in icon.url.lower():
                     logo_sources.append("filename")
-
-                # Check class attribute
-                if css_classes and "logo" in css_classes.lower():
-                    has_logo_keyword = True
+                if icon.css_classes and "logo" in icon.css_classes.lower():
                     logo_sources.append("class")
-
-                # Check id attribute
-                if element_id and "logo" in element_id.lower():
-                    has_logo_keyword = True
+                if icon.element_id and "logo" in icon.element_id.lower():
                     logo_sources.append("id")
-
-                # Check alt attribute
-                if alt_text and "logo" in alt_text.lower():
-                    has_logo_keyword = True
+                if icon.alt_text and "logo" in icon.alt_text.lower():
                     logo_sources.append("alt")
 
-                if has_logo_keyword:
-                    # Extract dimensions from img attributes
-                    width = height = 0
-                    try:
-                        if img.attributes.get("width"):
-                            width = int(img.attributes.get("width", "0"))
-                        if img.attributes.get("height"):
-                            height = int(img.attributes.get("height", "0"))
-                    except (ValueError, TypeError):
-                        pass
-
-                    # Extract format from URL
-                    parsed_url = urlparse(src)
-                    path_parts = parsed_url.path.split(".")
-                    format_ext = ""
-                    if len(path_parts) > 1:
-                        format_ext = path_parts[-1].lower()
-                    elif "svg" in src.lower():
-                        format_ext = "svg"
-                    elif any(
-                        fmt in src.lower()
-                        for fmt in ["png", "jpg", "jpeg", "webp", "gif"]
-                    ):
-                        for fmt in ["png", "jpg", "jpeg", "webp", "gif"]:
-                            if fmt in src.lower():
-                                format_ext = fmt
-                                break
-
-                    # Create icon with full HTML context
-                    icon = Icon(
-                        src,
-                        width,
-                        height,
-                        format_ext,
-                        alt_text,
-                        css_classes,
-                        element_id,
-                        parent_classes,
-                    )
+                if logo_sources:
                     icons.append(icon)
                     logger.debug(
-                        f"Found logo-keyword icon: {src} ({width}x{height}) via {', '.join(logo_sources)}"
+                        f"Found logo-keyword icon: {icon.url} "
+                        f"({icon.width}x{icon.height}) via {', '.join(logo_sources)}"
                     )
 
         except Exception as e:
@@ -587,12 +851,18 @@ class LogoHunter:
             width, height = image.size
             logger.debug(f"Validating {icon.url}: {width}x{height}")
 
-            # Check aspect ratio (logos should be roughly square)
+            # Check aspect ratio; strong logo containers often use wide wordmarks
             if width > 0 and height > 0:
                 aspect_ratio = max(width, height) / min(width, height)
-                if aspect_ratio > 2.0:  # Too wide/tall
+                strong_logo_context = has_strong_logo_context(
+                    icon.parent_classes, icon.parent_ids
+                )
+                max_aspect_ratio = 10.0 if strong_logo_context else 2.0
+                if aspect_ratio > max_aspect_ratio:
+                    label = icon.url or "inline SVG"
                     logger.debug(
-                        f"Rejecting {icon.url} - bad aspect ratio: {aspect_ratio} (>{2.0})"
+                        f"Rejecting {label} - bad aspect ratio: "
+                        f"{aspect_ratio} (>{max_aspect_ratio})"
                     )
                     return False
 
@@ -619,194 +889,208 @@ class LogoHunter:
             logger.debug(f"Validation failed for {icon.url}: {e}")
             return False
 
-    async def find_logo_urls(self, domain: str) -> list[str]:
-        """Fetch known logo URLs using async HTTP requests and HTML parsing."""
+    @staticmethod
+    def _candidate_key(icon: Icon) -> str:
+        """Return the deduplication key for a candidate."""
+        if icon.url:
+            return f"url:{icon.url}"
+        if icon.content_hash:
+            return f"inline:{icon.content_hash}"
+        if icon.inline_svg:
+            return f"inline:{LogoHunter._hash_svg_content(icon.inline_svg)}"
+        return f"unknown:{id(icon)}"
+
+    async def _score_icons(
+        self, icons: list[Icon], client: httpx.AsyncClient
+    ) -> list[Icon]:
+        """Score candidates while preserving their full metadata."""
+        scored_icons = []
+        for icon in icons:
+            rule_score, rule_details = await self._calculate_score_with_rules(
+                icon, client
+            )
+            combined_details = []
+            if icon.score:
+                combined_details.append(
+                    (f"source/{icon.source_type}: source priority", icon.score)
+                )
+            combined_details.extend(rule_details)
+            scored_icons.append(
+                icon._replace(
+                    score=icon.score + rule_score,
+                    rule_details=combined_details,
+                )
+            )
+        return scored_icons
+
+    async def _discover_logo_candidates(self, domain: str) -> list[Icon]:
+        """Discover, deduplicate, and score all logo candidates."""
+        self.last_error = None
         all_icons = []
+        fallback_base_url = f"https://{domain}"
 
         async with httpx.AsyncClient(
             headers=LogoHunter.DEFAULT_HEADERS, timeout=30.0, follow_redirects=True
         ) as client:
-            # Fetch and parse HTML
             url = f"https://{domain}"
             try:
                 response = await client.get(url)
                 response.raise_for_status()
 
+                response_url = str(response.url)
+                if response_url.startswith(("http://", "https://")):
+                    fallback_base_url = response_url
+                    html_base_url = response_url
+                else:
+                    html_base_url = url
+
                 html_icons = await self._find_icons_from_html(
-                    domain, response.text, client
+                    domain, response.text, client, base_url=html_base_url
                 )
                 all_icons.extend(html_icons)
 
             except Exception as e:
-                logger.error(f"Failed to fetch URL: {url}. Error: {e}")
+                self.last_error = f"Failed to fetch {url}: {e}"
+                logger.error(self.last_error)
 
             # Check fallback locations
-            fallback_icons = await self._get_fallback_icons(domain, client)
+            fallback_icons = await self._get_fallback_icons(
+                domain, client, base_url=fallback_base_url
+            )
             all_icons.extend(fallback_icons)
 
-            # Remove duplicates based on URL
-            unique_icons = list({icon.url: icon for icon in all_icons}.values())
+            unique_icons = {}
+            for icon in all_icons:
+                key = self._candidate_key(icon)
+                if key not in unique_icons:
+                    unique_icons[key] = icon
 
-            # Calculate scores using rule-based system
-            scored_icons = []
-            for icon in unique_icons:
-                (
-                    score,
-                    rule_details,
-                ) = await self._calculate_score_with_rules(icon, client)
-                scored_icon = Icon(
-                    icon.url,
-                    icon.width,
-                    icon.height,
-                    icon.format,
-                    icon.alt_text,
-                    icon.css_classes,
-                    icon.element_id,
-                    icon.parent_classes,
-                    score,
-                    rule_details,
-                )
-                scored_icons.append(scored_icon)
+            scored_icons = await self._score_icons(list(unique_icons.values()), client)
 
-        # Sort by score (highest first)
         sorted_icons = sorted(scored_icons, key=lambda i: i.score, reverse=True)
 
         logger.info(f"Found {len(sorted_icons)} potential logos for {domain}:")
         for i, icon in enumerate(sorted_icons, 1):
-            logger.info(f"  {i}. {icon.url} (score: {icon.score})")
-
-        return [icon.url for icon in sorted_icons]
-
-    async def find_logo_candidates(self, domain: str) -> list[Icon]:
-        """Fetch logo candidates with full Icon objects including scoring details."""
-        all_icons = []
-
-        async with httpx.AsyncClient(
-            headers=LogoHunter.DEFAULT_HEADERS, timeout=30.0, follow_redirects=True
-        ) as client:
-            # Fetch and parse HTML
-            url = f"https://{domain}"
-            try:
-                response = await client.get(url)
-                response.raise_for_status()
-
-                html_icons = await self._find_icons_from_html(
-                    domain, response.text, client
-                )
-                all_icons.extend(html_icons)
-
-            except Exception as e:
-                logger.error(f"Failed to fetch URL: {url}. Error: {e}")
-
-            # Check fallback locations
-            fallback_icons = await self._get_fallback_icons(domain, client)
-            all_icons.extend(fallback_icons)
-
-            # Remove duplicates based on URL
-            unique_icons = list({icon.url: icon for icon in all_icons}.values())
-
-            # Calculate scores using rule-based system
-            scored_icons = []
-            for icon in unique_icons:
-                (
-                    score,
-                    rule_details,
-                ) = await self._calculate_score_with_rules(icon, client)
-                scored_icon = Icon(
-                    icon.url,
-                    icon.width,
-                    icon.height,
-                    icon.format,
-                    icon.alt_text,
-                    icon.css_classes,
-                    icon.element_id,
-                    icon.parent_classes,
-                    score,
-                    rule_details,
-                )
-                scored_icons.append(scored_icon)
-
-        # Sort by score (highest first)
-        sorted_icons = sorted(scored_icons, key=lambda i: i.score, reverse=True)
-
-        logger.info(f"Found {len(sorted_icons)} potential logos for {domain}:")
-        for i, icon in enumerate(sorted_icons, 1):
-            logger.info(f"  {i}. {icon.url} (score: {icon.score})")
+            label = icon.url or "inline SVG"
+            logger.info(f"  {i}. {label} (score: {icon.score})")
 
         return sorted_icons
 
+    async def find_logo_urls(self, domain: str) -> list[str]:
+        """Fetch remote logo URLs using async HTTP requests and HTML parsing.
+
+        Inline SVG candidates cannot be represented as URLs. Use
+        find_logo_candidates() when complete candidate metadata is needed.
+        """
+        candidates = await self._discover_logo_candidates(domain)
+        return [icon.url for icon in candidates if icon.url]
+
+    async def find_logo_candidates(self, domain: str) -> list[Icon]:
+        """Fetch logo candidates with full Icon objects including scoring details."""
+        return await self._discover_logo_candidates(domain)
+
+    @staticmethod
+    async def _fetch_remote_logo(
+        client: httpx.AsyncClient, logo_url: str
+    ) -> Image.Image | str | None:
+        """Fetch and decode a remote logo URL."""
+        try:
+            logger.debug(f"Fetching logo from {logo_url}")
+            response = await client.get(logo_url)
+            response.raise_for_status()
+
+            content_type = response.headers.get("Content-Type", "")
+            valid_types = [
+                "image/png",
+                "image/svg+xml",
+                "image/webp",
+                "image/x-icon",
+                "image/jpeg",
+                "image/jpg",
+                "image/gif",
+            ]
+
+            if not any(t in content_type for t in valid_types):
+                logger.debug(
+                    f"Skipping {logo_url} - unsupported content type: {content_type}"
+                )
+                return None
+
+            if "svg" in content_type:
+                logger.debug(f"Found SVG logo: {logo_url}")
+                return response.content.decode("utf-8")
+
+            image = Image.open(BytesIO(response.content))
+            logger.debug(f"Successfully loaded image: {logo_url} ({image.size})")
+            return image
+
+        except Exception as e:
+            logger.error(f"Failed to fetch logo from {logo_url}: {e}")
+            return None
+
+    async def fetch_best_candidate(
+        self, candidates: list[Icon]
+    ) -> Image.Image | str | None:
+        """Fetch the best candidate, using embedded SVG content when present."""
+        if not candidates:
+            return None
+
+        async with httpx.AsyncClient(
+            headers=LogoHunter.DEFAULT_HEADERS, timeout=30.0, follow_redirects=True
+        ) as client:
+            for i, candidate in enumerate(candidates):
+                label = candidate.url or "inline SVG"
+                logger.debug(f"Trying candidate #{i + 1}: {label}")
+
+                if candidate.inline_svg:
+                    if "<svg" in candidate.inline_svg:
+                        logger.info(f"Selected inline SVG logo (candidate #{i + 1})")
+                        return candidate.inline_svg
+                    logger.debug(f"Candidate #{i + 1} has invalid inline SVG")
+                    continue
+
+                if not candidate.url:
+                    continue
+
+                result = await self._fetch_remote_logo(client, candidate.url)
+                if result is not None:
+                    if isinstance(result, Image.Image) and not self._validate_icon(
+                        candidate, result
+                    ):
+                        logger.debug(f"Candidate #{i + 1} failed image validation")
+                        continue
+                    logger.info(f"Selected logo: {candidate.url} (candidate #{i + 1})")
+                    return result
+
+                logger.debug(f"Candidate #{i + 1} failed validation")
+
+            logger.warning("No suitable logo found after validation")
+            return None
+
     async def fetch_best_logo(self, logo_urls: list[str]) -> Image.Image | str | None:
-        """Fetch the best quality logo image with validation. Returns PIL Image for raster formats or string for SVG."""
+        """Fetch the best quality remote logo image.
+
+        This method is retained for URL-based callers. New code should use
+        fetch_best_candidate() so inline SVG candidates are supported.
+        """
         if not logo_urls:
             return None
 
         async with httpx.AsyncClient(
             headers=LogoHunter.DEFAULT_HEADERS, timeout=30.0, follow_redirects=True
         ) as client:
-            # Process URLs in order (they're already sorted by score)
-            semaphore = asyncio.Semaphore(3)  # Limit concurrent requests
-
-            async def fetch_and_validate(
-                logo_url: str,
-            ) -> tuple[Image.Image | str, int] | None:
-                async with semaphore:
-                    try:
-                        logger.debug(f"Fetching logo from {logo_url}")
-                        response = await client.get(logo_url)
-                        response.raise_for_status()
-
-                        content_type = response.headers.get("Content-Type", "")
-                        valid_types = [
-                            "image/png",
-                            "image/svg+xml",
-                            "image/webp",
-                            "image/x-icon",
-                            "image/jpeg",
-                            "image/jpg",
-                            "image/gif",
-                        ]
-
-                        if any(t in content_type for t in valid_types):
-                            try:
-                                # Handle SVGs by returning the string content
-                                if "svg" in content_type:
-                                    logger.debug(f"Found SVG logo: {logo_url}")
-                                    svg_content = response.content.decode("utf-8")
-                                    # Return SVG string with high priority score
-                                    return svg_content, 100000
-
-                                image = Image.open(BytesIO(response.content))
-                                size = image.size[0] * image.size[1]
-                                logger.debug(
-                                    f"Successfully loaded image: {logo_url} ({image.size})"
-                                )
-                                return image, size
-
-                            except Exception as e:
-                                logger.error(
-                                    f"Failed to process image from {logo_url}: {e}"
-                                )
-                                return None
-                        else:
-                            logger.debug(
-                                f"Skipping {logo_url} - unsupported content type: {content_type}"
-                            )
-                            return None
-
-                    except Exception as e:
-                        logger.error(f"Failed to fetch logo from {logo_url}: {e}")
-                        return None
-
-            # Try URLs in order until we find a good one (since they're pre-sorted)
             for i, url in enumerate(logo_urls):
                 logger.debug(f"Trying candidate #{i + 1}: {url}")
-                result = await fetch_and_validate(url)
+                result = await self._fetch_remote_logo(client, url)
                 if result is not None:
-                    image, _ = result
+                    if isinstance(result, Image.Image) and not self._validate_icon(
+                        Icon(url=url), result
+                    ):
+                        logger.debug(f"Candidate #{i + 1} failed image validation")
+                        continue
                     logger.info(f"Selected logo: {url} (candidate #{i + 1})")
-                    return image
-                else:
-                    logger.debug(f"Candidate #{i + 1} failed validation")
+                    return result
+                logger.debug(f"Candidate #{i + 1} failed validation")
 
             logger.warning("No suitable logo found after validation")
             return None
@@ -866,13 +1150,13 @@ class LogoHunter:
         globals()["logger"] = log
 
         try:
-            logo_urls = await self.find_logo_urls(customer_name_or_domain)
+            candidates = await self.find_logo_candidates(customer_name_or_domain)
 
-            if not logo_urls:
-                log.debug("No logo URLs found")
+            if not candidates:
+                log.debug("No logo candidates found")
                 return None
 
-            best_logo = await self.fetch_best_logo(logo_urls)
+            best_logo = await self.fetch_best_candidate(candidates)
 
             if not best_logo:
                 log.debug("No suitable logo found")

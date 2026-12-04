@@ -1,13 +1,14 @@
-import unittest
-import asyncio
 import json
 import logging
-import pytest
-from unittest.mock import patch, AsyncMock, MagicMock
-from logohunter import LogoHunter, Icon, get_scoring_engine
+import unittest
 from io import BytesIO
-from PIL import Image
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import httpx
+import pytest
+from PIL import Image
+
+from logohunter import Icon, LogoHunter, get_scoring_engine
 
 
 class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
@@ -416,10 +417,12 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
     async def test_get_customer_logo_integration(self):
         """Test the main get_customer_logo method."""
         hunter = LogoHunter()
-        with patch.object(hunter, "find_logo_urls") as mock_find:
-            with patch.object(hunter, "fetch_best_logo") as mock_fetch:
-                # Mock finding URLs
-                mock_find.return_value = ["https://example.com/logo.png"]
+        with patch.object(hunter, "find_logo_candidates") as mock_find:
+            with patch.object(hunter, "fetch_best_candidate") as mock_fetch:
+                # Mock finding candidates
+                mock_find.return_value = [
+                    Icon("https://example.com/logo.png", 100, 100, "png")
+                ]
 
                 # Mock fetching logo
                 test_image = Image.new("RGB", (100, 100), color="red")
@@ -437,10 +440,12 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
         custom_logger = logging.getLogger("test_logger")
         hunter = LogoHunter()
 
-        with patch.object(hunter, "find_logo_urls") as mock_find:
-            with patch.object(hunter, "fetch_best_logo") as mock_fetch:
-                # Mock finding URLs
-                mock_find.return_value = ["https://example.com/logo.png"]
+        with patch.object(hunter, "find_logo_candidates") as mock_find:
+            with patch.object(hunter, "fetch_best_candidate") as mock_fetch:
+                # Mock finding candidates
+                mock_find.return_value = [
+                    Icon("https://example.com/logo.png", 100, 100, "png")
+                ]
 
                 # Mock fetching logo
                 test_image = Image.new("RGB", (100, 100), color="red")
@@ -547,6 +552,214 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertGreater(logo_score, generic_score)
+
+    @pytest.mark.asyncio
+    async def test_find_inline_svg_logo_by_parent_class(self):
+        """Test discovery of an inline SVG inside a site-logo container."""
+        html_content = """
+        <html>
+            <body>
+                <header>
+                    <a href="/" title="Example" rel="home" class="site-logo">
+                        <svg width="200" height="24" viewBox="0 0 200 24">
+                            <path d="M0 0h10v10z" fill="#ff0000"/>
+                            <use href="/icons.svg#logo"/>
+                        </svg>
+                    </a>
+                </header>
+            </body>
+        </html>
+        """
+
+        mock_client = AsyncMock()
+        icons = await LogoHunter._find_icons_from_html(
+            "example.com", html_content, mock_client
+        )
+
+        inline_icons = [icon for icon in icons if icon.source_type == "inline-svg"]
+        self.assertEqual(len(inline_icons), 1)
+
+        icon = inline_icons[0]
+        self.assertEqual(icon.url, "")
+        self.assertEqual(icon.format, "svg")
+        self.assertEqual(icon.width, 200)
+        self.assertEqual(icon.height, 24)
+        self.assertIn("site-logo", icon.parent_classes)
+        self.assertTrue(icon.home_link)
+        self.assertIn("<svg", icon.inline_svg)
+        self.assertIn('xmlns="http://www.w3.org/2000/svg"', icon.inline_svg)
+        self.assertIn('href="https://example.com/icons.svg#logo"', icon.inline_svg)
+
+    def test_extract_svg_dimensions_from_viewbox(self):
+        """Test SVG dimension extraction from viewBox when width and height are absent."""
+        element = MagicMock()
+        element.attributes = {"viewBox": "0 0 309 70"}
+
+        width, height = LogoHunter._extract_svg_dimensions(element)
+
+        self.assertEqual(width, 309)
+        self.assertEqual(height, 70)
+
+    @pytest.mark.asyncio
+    async def test_fetch_best_candidate_returns_inline_svg(self):
+        """Test that an inline SVG candidate does not require an HTTP request."""
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h10v10z"/></svg>'
+        icon = Icon(
+            "",
+            200,
+            24,
+            "svg",
+            source_type="inline-svg",
+            inline_svg=svg,
+            content_hash="test-hash",
+        )
+
+        hunter = LogoHunter()
+        result = await hunter.fetch_best_candidate([icon])
+
+        self.assertEqual(result, svg)
+
+    def test_inline_site_logo_scores_above_favicon(self):
+        """Test that strong inline logo context outranks a favicon."""
+        engine = get_scoring_engine()
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><path fill="#ff0000" d="M0 0h10v10z"/></svg>'
+
+        inline_score, _ = engine.calculate_score(
+            img=None,
+            width=200,
+            height=24,
+            url="",
+            alt_text="Example",
+            css_classes="",
+            element_id="",
+            parent_classes=["site-logo", "region region-main-navigation"],
+            parent_ids=["", "block-sitebranding"],
+            parent_tags=["a", "div", "header", "body", "html"],
+            home_link=True,
+            source_type="inline-svg",
+            svg_content=svg,
+        )
+
+        favicon_score, _ = engine.calculate_score(
+            img=None,
+            width=32,
+            height=32,
+            url="https://example.com/favicon.png",
+            alt_text="",
+            css_classes="",
+            element_id="",
+            parent_classes=[],
+            parent_ids=[],
+            parent_tags=[],
+            home_link=False,
+            source_type="favicon",
+        )
+
+        self.assertGreater(inline_score, favicon_score)
+
+    def test_bem_logo_class_is_strong_context(self):
+        """Test that BEM-style logo classes are recognized."""
+        engine = get_scoring_engine()
+
+        _, details = engine.calculate_score(
+            img=None,
+            width=226,
+            height=88,
+            url="",
+            alt_text="Example",
+            css_classes="kone-header__logo",
+            element_id="",
+            parent_classes=["kone-header__logo-link"],
+            parent_ids=[],
+            parent_tags=["a", "div", "header", "body", "html"],
+            home_link=False,
+            source_type="inline-svg",
+        )
+
+        self.assertIn(
+            "html/bonus: Award strong bonus for exact site-logo or brand container tokens",
+            [label for label, _ in details],
+        )
+
+    def test_main_navigation_is_not_content_context(self):
+        """Test that main-navigation classes do not trigger the content penalty."""
+        engine = get_scoring_engine()
+
+        _, details = engine.calculate_score(
+            img=None,
+            width=200,
+            height=24,
+            url="",
+            alt_text="Example",
+            css_classes="",
+            element_id="",
+            parent_classes=["region region-main-navigation"],
+            parent_ids=[],
+            parent_tags=["div", "header", "body", "html"],
+            home_link=False,
+            source_type="inline-svg",
+        )
+
+        penalty_labels = [label for label, score in details if score < 0]
+        self.assertNotIn(
+            "html/penalty: Apply penalty for images in content areas", penalty_labels
+        )
+
+    @pytest.mark.asyncio
+    async def test_identical_inline_svgs_are_deduplicated(self):
+        """Test that identical inline SVG markup is returned only once."""
+        svg = '<svg viewBox="0 0 10 10"><path d="M0 0h10v10z"/></svg>'
+        html_content = f"""
+        <html><body>
+            <header><a href="/" class="site-logo">{svg}</a></header>
+            <footer><a href="/" class="site-logo">{svg}</a></footer>
+        </body></html>
+        """
+
+        icons = await LogoHunter._find_icons_from_html(
+            "example.com", html_content, AsyncMock()
+        )
+        inline_icons = [icon for icon in icons if icon.source_type == "inline-svg"]
+
+        self.assertEqual(len(inline_icons), 1)
+
+    def test_wide_logo_allowed_in_strong_logo_context(self):
+        """Test that wide wordmarks are valid in high-confidence logo containers."""
+        hunter = LogoHunter()
+        wide_image = Image.new("RGB", (600, 100), color="red")
+        wide_logo = Icon(
+            "https://example.com/wordmark.png",
+            600,
+            100,
+            "png",
+            parent_classes=["site-logo"],
+        )
+
+        self.assertTrue(hunter._validate_icon(wide_logo, wide_image))
+
+    @pytest.mark.asyncio
+    async def test_discovery_error_is_recorded(self):
+        """Test that homepage HTTP failures are visible to callers."""
+        with patch("httpx.AsyncClient") as mock_client_class:
+            mock_client = AsyncMock()
+            mock_client_class.return_value.__aenter__.return_value = mock_client
+
+            request = httpx.Request("GET", "https://example.com")
+            response = httpx.Response(403, request=request)
+            mock_client.get.side_effect = httpx.HTTPStatusError(
+                "403 Forbidden", request=request, response=response
+            )
+
+            head_response = MagicMock()
+            head_response.status_code = 404
+            mock_client.head.return_value = head_response
+
+            hunter = LogoHunter()
+            candidates = await hunter.find_logo_candidates("example.com")
+
+            self.assertEqual(candidates, [])
+            self.assertIsNotNone(hunter.last_error)
+            self.assertIn("403", hunter.last_error)
 
 
 if __name__ == "__main__":

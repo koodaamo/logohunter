@@ -5,3 +5,5 @@
 80 header_proximity
 50 brand_keywords
 80 parent_logo_context
+160 strong_site_logo_context
+80 home_link_context

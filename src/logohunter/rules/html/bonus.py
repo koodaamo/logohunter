@@ -1,7 +1,14 @@
 """HTML-based bonus scoring rules for logo detection."""
 
-from PIL import Image
 from urllib.parse import urlparse
+
+from PIL import Image
+
+from logohunter.rules.utils import (
+    context_tokens,
+    has_logo_context,
+    has_strong_logo_context,
+)
 
 
 def logo_in_filename(
@@ -126,16 +133,7 @@ def parent_logo_context(
     **kwargs,
 ) -> bool:
     """Award bonus for logo-related classes in parent elements"""
-    logo_patterns = ["logo", "brand", "header", "navbar", "nav", "masthead", "banner"]
-
-    for parent_class_string in parent_classes:
-        if parent_class_string:
-            parent_lower = parent_class_string.lower()
-            for pattern in logo_patterns:
-                if pattern in parent_lower:
-                    return True
-
-    return False
+    return has_logo_context(parent_classes, kwargs.get("parent_ids", []))
 
 
 def header_proximity(
@@ -149,15 +147,49 @@ def header_proximity(
     parent_classes: list[str],
     **kwargs,
 ) -> float:
-    """Award bonus for images near top of DOM hierarchy"""
-    # Award bonus based on DOM depth (fewer parents = higher in DOM)
-    depth = len(parent_classes)
+    """Award bonus for images in header or navigation context"""
+    parent_tags = kwargs.get("parent_tags", []) or []
+    parent_ids = kwargs.get("parent_ids", []) or []
 
-    if depth <= 3:
-        return 1.0  # Very close to top
-    elif depth <= 5:
-        return 0.67  # Reasonably close to top
-    elif depth <= 8:
-        return 0.33  # Moderate depth
-    else:
-        return 0  # Too deep in DOM
+    if "header" in parent_tags:
+        return 1.0
+    if "nav" in parent_tags:
+        return 0.67
+
+    tokens = context_tokens(parent_classes, parent_ids)
+    if tokens & {"header", "masthead"}:
+        return 0.67
+    if tokens & {"nav", "navigation", "navbar"}:
+        return 0.33
+
+    return 0
+
+
+def strong_site_logo_context(
+    img: Image.Image,
+    width: int,
+    height: int,
+    url: str,
+    alt_text: str,
+    css_classes: str,
+    element_id: str,
+    parent_classes: list[str],
+    **kwargs,
+) -> bool:
+    """Award strong bonus for exact site-logo or brand container tokens"""
+    return has_strong_logo_context(parent_classes, kwargs.get("parent_ids", []))
+
+
+def home_link_context(
+    img: Image.Image,
+    width: int,
+    height: int,
+    url: str,
+    alt_text: str,
+    css_classes: str,
+    element_id: str,
+    parent_classes: list[str],
+    **kwargs,
+) -> bool:
+    """Award bonus for logo candidates inside a home link"""
+    return bool(kwargs.get("home_link", False))

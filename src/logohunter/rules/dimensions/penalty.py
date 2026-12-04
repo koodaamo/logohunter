@@ -2,6 +2,8 @@
 
 from PIL import Image
 
+from logohunter.rules.utils import has_strong_logo_context
+
 
 def very_small_images(
     img: Image.Image,
@@ -64,6 +66,9 @@ def extremely_wide_aspect_ratio(
 ) -> int:
     """Apply penalty for extremely wide or tall images (unlikely to be logos)"""
     if not width or not height:
+        return 0
+
+    if has_strong_logo_context(parent_classes, kwargs.get("parent_ids", [])):
         return 0
 
     aspect_ratio = max(width, height) / min(width, height)

@@ -1,8 +1,11 @@
 """HTML-based penalty scoring rules for logo detection."""
 
 import re
-from PIL import Image
 from urllib.parse import urlparse
+
+from PIL import Image
+
+from logohunter.rules.utils import attribute_tokens, context_tokens
 
 
 def social_media_context(
@@ -17,6 +20,9 @@ def social_media_context(
     **kwargs,
 ) -> int:
     """Apply penalty for social media preview images"""
+    if kwargs.get("source_type") == "social":
+        return True
+
     social_keywords = ["og:image", "twitter:image", "social", "share", "preview"]
 
     # Check if this looks like a social media image
@@ -85,7 +91,8 @@ def deep_dom_nesting(
     **kwargs,
 ) -> int:
     """Apply penalty for images deeply nested in DOM"""
-    depth = len(parent_classes)
+    parent_tags = kwargs.get("parent_tags", []) or []
+    depth = len(parent_tags) if parent_tags else 0
 
     if depth > 15:
         return 1.0  # Very deeply nested
@@ -109,16 +116,13 @@ def content_area_context(
     **kwargs,
 ) -> int:
     """Apply penalty for images in content areas"""
-    content_patterns = ["content", "article", "post", "blog", "main", "body", "text"]
+    parent_tags = kwargs.get("parent_tags", []) or []
+    if "article" in parent_tags or "main" in parent_tags:
+        return True
 
-    for parent_class_string in parent_classes:
-        if parent_class_string:
-            parent_lower = parent_class_string.lower()
-            for pattern in content_patterns:
-                if pattern in parent_lower:
-                    return True
-
-    return False
+    content_tokens = {"content", "article", "post", "blog", "text"}
+    tokens = context_tokens(parent_classes, kwargs.get("parent_ids", []))
+    return bool(tokens & content_tokens)
 
 
 def advertisement_context(
@@ -155,20 +159,19 @@ def advertisement_context(
             if pattern in alt_lower:
                 return True
 
-    # Check CSS classes
-    if css_classes:
-        classes_lower = css_classes.lower()
-        for pattern in ad_patterns:
-            if pattern in classes_lower:
-                return True
+    # Check CSS classes and parent classes
+    class_tokens = attribute_tokens([css_classes])
+    parent_tokens = context_tokens(parent_classes, kwargs.get("parent_ids", []))
+    all_tokens = class_tokens | parent_tokens
 
-    # Check parent classes
-    for parent_class_string in parent_classes:
-        if parent_class_string:
-            parent_lower = parent_class_string.lower()
-            for pattern in ad_patterns:
-                if pattern in parent_lower:
-                    return True
+    for token in all_tokens:
+        for pattern in ad_patterns:
+            if (
+                token == pattern
+                or token.startswith(f"{pattern}-")
+                or token.endswith(f"-{pattern}")
+            ):
+                return True
 
     return False
 
@@ -185,16 +188,9 @@ def single_color_svg(
     **kwargs,
 ) -> int:
     """Apply penalty for SVG images that only use a single color (especially white/black)"""
-    # Only check if this is an SVG
-    if not url.lower().endswith(".svg") and "svg" not in url.lower():
-        return False
-
-    # Get the SVG content if it's available in kwargs
     svg_content = kwargs.get("svg_content", "")
     if not svg_content:
         return False
-
-    import re
 
     # Extract all color values from the SVG
     color_patterns = [
