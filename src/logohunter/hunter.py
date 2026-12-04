@@ -8,7 +8,8 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 from PIL import Image
-from selectolax.parser import HTMLParser, Node
+from selectolax.lexbor import LexborHTMLParser as HTMLParser
+from selectolax.lexbor import LexborNode as Node
 
 from .rules.utils import has_strong_logo_context
 from .scoring import get_scoring_engine

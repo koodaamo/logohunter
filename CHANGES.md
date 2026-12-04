@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 — 2026-12-05
+
+### Fixed
+- Use Selectolax's Lexbor parser for compatibility with Selectolax 1.0 and later.
+- Include the `logohunt` CLI module in the wheel so the installed command runs.
+
 ## 0.3.0 — 2026-12-04
 
 ### Breaking

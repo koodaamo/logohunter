@@ -41,7 +41,7 @@ Project Structure
 
 How Things Work (key components)
 - Discovery: Multi-source strategy with manifest, HTML parsing, and fallback locations
-- Parsing: selectolax.parser.HTMLParser for HTML + JSON parsing for manifests
+- Parsing: selectolax.lexbor.LexborHTMLParser for HTML + JSON parsing for manifests
 - Scoring: Rule-based system using source priors, semantic ancestor context, dimensions, and SVG content
 - Logo Detection: Inline SVG containers + class/ID patterns + keyword detection with content-hash deduplication
 - Selection: Candidate-aware sequential validation with context-sensitive aspect ratio limits
