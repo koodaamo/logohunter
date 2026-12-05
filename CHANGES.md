@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Removed library-level root logging configuration. Applications now fully control logging handlers and levels.
+- Custom loggers passed to `get_customer_logo()` are task-local through async context propagation instead of temporary mutation of the module-global logger.
+
 ## 0.3.1 — 2026-12-05
 
 ### Fixed

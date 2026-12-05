@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import unittest
@@ -8,6 +9,7 @@ import httpx
 import pytest
 from PIL import Image
 
+import logohunter.hunter as hunter_module
 from logohunter import Icon, LogoHunter, LogoResult, get_scoring_engine
 
 
@@ -474,6 +476,83 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(result)
                 self.assertIsInstance(result, LogoResult)
                 self.assertGreater(len(result.content), 0)
+
+    @pytest.mark.asyncio
+    async def test_custom_logger_is_task_local_and_not_global_mutation(self) -> None:
+        """Custom operation loggers receive internal logs without changing global state."""
+        records = []
+
+        class ListHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record.getMessage())
+
+        custom_logger = logging.getLogger("test_operation_logger")
+        custom_logger.handlers[:] = []
+        custom_logger.propagate = False
+        custom_logger.setLevel(logging.DEBUG)
+        custom_logger.addHandler(ListHandler())
+
+        hunter = LogoHunter()
+        original_operation_logger = hunter_module._active_logger.get()
+        original_module_logger = hunter_module.logger
+
+        async def fake_find(domain: str) -> list[Icon]:
+            hunter_module._log().info("internal operation log")
+            return []
+
+        with patch.object(hunter, "find_logo_candidates", side_effect=fake_find):
+            result = await hunter.get_customer_logo("example.com", logger=custom_logger)
+
+        self.assertIsNone(result)
+        self.assertIn("internal operation log", records)
+        self.assertIn("No logo candidates found", records)
+        self.assertIs(hunter_module._active_logger.get(), original_operation_logger)
+        self.assertIs(hunter_module.logger, original_module_logger)
+
+    @pytest.mark.asyncio
+    async def test_concurrent_custom_loggers_do_not_cross_contaminate(self) -> None:
+        """Concurrent operations keep operation-specific loggers isolated."""
+        first_records: list[str] = []
+        second_records: list[str] = []
+
+        class ListHandler(logging.Handler):
+            def __init__(self, output: list[str]) -> None:
+                super().__init__()
+                self.output = output
+
+            def emit(self, record: logging.LogRecord) -> None:
+                self.output.append(record.getMessage())
+
+        def make_logger(name: str, output: list[str]) -> logging.Logger:
+            custom_logger = logging.getLogger(name)
+            custom_logger.handlers[:] = []
+            custom_logger.propagate = False
+            custom_logger.setLevel(logging.DEBUG)
+            custom_logger.addHandler(ListHandler(output))
+            return custom_logger
+
+        async def run(label: str, custom_logger: logging.Logger) -> None:
+            hunter = LogoHunter()
+
+            async def fake_find(domain: str) -> list[Icon]:
+                hunter_module._log().info(label)
+                await asyncio.sleep(0)
+                return []
+
+            with patch.object(hunter, "find_logo_candidates", side_effect=fake_find):
+                await hunter.get_customer_logo("example.com", logger=custom_logger)
+
+        first_logger = make_logger("first_operation_logger", first_records)
+        second_logger = make_logger("second_operation_logger", second_records)
+        await asyncio.gather(
+            run("first internal log", first_logger),
+            run("second internal log", second_logger),
+        )
+
+        self.assertIn("first internal log", first_records)
+        self.assertNotIn("second internal log", first_records)
+        self.assertIn("second internal log", second_records)
+        self.assertNotIn("first internal log", second_records)
 
     @pytest.mark.asyncio
     async def test_get_customer_logo_svg_result_metadata(self):

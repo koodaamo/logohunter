@@ -231,7 +231,8 @@ if result:
 ## Logging
 
 - The library logs summary information at INFO and detailed steps at DEBUG.
-- You can pass a custom logger to `get_customer_logo(..., logger=my_logger)` to control output.
+- The library does not configure root logging. Your application controls handlers and levels.
+- You can pass a custom logger to `get_customer_logo(..., logger=my_logger)`. The logger is task-local for that async operation and is safe for concurrent operations.
 
 Example:
 

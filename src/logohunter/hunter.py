@@ -1,3 +1,4 @@
+import contextvars
 import hashlib
 import json
 import logging
@@ -14,9 +15,16 @@ from selectolax.lexbor import LexborNode as Node
 from .rules.utils import has_strong_logo_context
 from .scoring import get_scoring_engine
 
-# Set up logging
-logging.basicConfig(level=logging.INFO)
+# Library logger. Consumers configure handlers and levels in their application.
 logger = logging.getLogger(__name__)
+_active_logger: contextvars.ContextVar[logging.Logger] = contextvars.ContextVar(
+    "logohunter_active_logger", default=logger
+)
+
+
+def _log() -> logging.Logger:
+    """Return the task-local logger for the current operation."""
+    return _active_logger.get()
 
 
 class Icon(NamedTuple):
@@ -267,14 +275,14 @@ class LogoHunter:
             )
 
             label = icon.url or "inline SVG"
-            logger.debug(
+            _log().debug(
                 f"Scored icon {label}: {score} points from {len(rule_details)} rules"
             )
             return score, rule_details
 
         except Exception as e:
             label = icon.url or "inline SVG"
-            logger.debug(f"Error scoring icon {label}: {e}")
+            _log().debug(f"Error scoring icon {label}: {e}")
             # Fallback to basic scoring without image loading
             scoring_engine = get_scoring_engine()
             score, rule_details = scoring_engine.calculate_score(
@@ -401,7 +409,7 @@ class LogoHunter:
                 icons.append(icon)
 
         except Exception as e:
-            logger.debug(f"Failed to parse manifest {manifest_url}: {e}")
+            _log().debug(f"Failed to parse manifest {manifest_url}: {e}")
 
         return icons
 
@@ -449,7 +457,7 @@ class LogoHunter:
 
             except Exception as e:
                 url = urljoin(base_url, path)
-                logger.debug(f"Fallback check failed for {url}: {e}")
+                _log().debug(f"Fallback check failed for {url}: {e}")
 
         return icons
 
@@ -680,7 +688,7 @@ class LogoHunter:
                     icons.append(icon)
 
         except Exception as e:
-            logger.debug(f"Error in inline SVG search: {e}")
+            _log().debug(f"Error in inline SVG search: {e}")
 
         return icons
 
@@ -757,7 +765,7 @@ class LogoHunter:
                         source_context=context,
                     )
                     icons.append(icon)
-                    logger.debug(f"Found {context} icon: {href} ({width}x{height})")
+                    _log().debug(f"Found {context} icon: {href} ({width}x{height})")
 
             # Search for logo/icon images by class and ID patterns
             logo_icons = LogoHunter._find_logo_images_by_class_id(tree, base_url)
@@ -768,7 +776,7 @@ class LogoHunter:
             icons.extend(inline_svg_icons)
 
         except Exception as e:
-            logger.error(f"HTML parsing failed for {domain}: {e}")
+            _log().error(f"HTML parsing failed for {domain}: {e}")
 
         return icons
 
@@ -889,7 +897,7 @@ class LogoHunter:
             icons.extend(logo_keyword_icons)
 
         except Exception as e:
-            logger.debug(f"Error in logo class/ID search: {e}")
+            _log().debug(f"Error in logo class/ID search: {e}")
 
         return icons
 
@@ -918,13 +926,13 @@ class LogoHunter:
 
                 if logo_sources:
                     icons.append(icon)
-                    logger.debug(
+                    _log().debug(
                         f"Found logo-keyword icon: {icon.url} "
                         f"({icon.width}x{icon.height}) via {', '.join(logo_sources)}"
                     )
 
         except Exception as e:
-            logger.debug(f"Error in logo keyword search: {e}")
+            _log().debug(f"Error in logo keyword search: {e}")
 
         return icons
 
@@ -932,7 +940,7 @@ class LogoHunter:
         """Validate if the icon is suitable as a logo."""
         try:
             width, height = image.size
-            logger.debug(f"Validating {icon.url}: {width}x{height}")
+            _log().debug(f"Validating {icon.url}: {width}x{height}")
 
             # Check aspect ratio; strong logo containers often use wide wordmarks
             if width > 0 and height > 0:
@@ -943,7 +951,7 @@ class LogoHunter:
                 max_aspect_ratio = 10.0 if strong_logo_context else 2.0
                 if aspect_ratio > max_aspect_ratio:
                     label = icon.url or "inline SVG"
-                    logger.debug(
+                    _log().debug(
                         f"Rejecting {label} - bad aspect ratio: "
                         f"{aspect_ratio} (>{max_aspect_ratio})"
                     )
@@ -951,25 +959,25 @@ class LogoHunter:
 
             # Check minimum size
             if max(width, height) < 16:
-                logger.debug(f"Rejecting {icon.url} - too small: {width}x{height}")
+                _log().debug(f"Rejecting {icon.url} - too small: {width}x{height}")
                 return False
 
             # Check file size for different formats
             if icon.format.lower() == "svg":
                 # SVG files should be reasonable size
-                logger.debug(f"Accepting SVG {icon.url}: {width}x{height}")
+                _log().debug(f"Accepting SVG {icon.url}: {width}x{height}")
                 return True  # We can't check size without downloading
 
             # For raster images, check reasonable size limits
             if width * height > 2048 * 2048:  # Very large images
-                logger.debug(f"Rejecting {icon.url} - too large: {width}x{height}")
+                _log().debug(f"Rejecting {icon.url} - too large: {width}x{height}")
                 return False
 
-            logger.debug(f"Accepting {icon.url}: {width}x{height}")
+            _log().debug(f"Accepting {icon.url}: {width}x{height}")
             return True
 
         except Exception as e:
-            logger.debug(f"Validation failed for {icon.url}: {e}")
+            _log().debug(f"Validation failed for {icon.url}: {e}")
             return False
 
     @staticmethod
@@ -1034,7 +1042,7 @@ class LogoHunter:
 
             except Exception as e:
                 self.last_error = f"Failed to fetch {url}: {e}"
-                logger.error(self.last_error)
+                _log().error(self.last_error)
 
             # Check fallback locations
             fallback_icons = await self._get_fallback_icons(
@@ -1052,10 +1060,10 @@ class LogoHunter:
 
         sorted_icons = sorted(scored_icons, key=lambda i: i.score, reverse=True)
 
-        logger.info(f"Found {len(sorted_icons)} potential logos for {domain}:")
+        _log().info(f"Found {len(sorted_icons)} potential logos for {domain}:")
         for i, icon in enumerate(sorted_icons, 1):
             label = icon.url or "inline SVG"
-            logger.info(f"  {i}. {label} (score: {icon.score})")
+            _log().info(f"  {i}. {label} (score: {icon.score})")
 
         return sorted_icons
 
@@ -1078,7 +1086,7 @@ class LogoHunter:
     ) -> Image.Image | str | None:
         """Fetch and decode a remote logo URL."""
         try:
-            logger.debug(f"Fetching logo from {logo_url}")
+            _log().debug(f"Fetching logo from {logo_url}")
             response = await client.get(logo_url)
             response.raise_for_status()
 
@@ -1094,21 +1102,21 @@ class LogoHunter:
             ]
 
             if not any(t in content_type for t in valid_types):
-                logger.debug(
+                _log().debug(
                     f"Skipping {logo_url} - unsupported content type: {content_type}"
                 )
                 return None
 
             if "svg" in content_type:
-                logger.debug(f"Found SVG logo: {logo_url}")
+                _log().debug(f"Found SVG logo: {logo_url}")
                 return response.content.decode("utf-8")
 
             image = Image.open(BytesIO(response.content))
-            logger.debug(f"Successfully loaded image: {logo_url} ({image.size})")
+            _log().debug(f"Successfully loaded image: {logo_url} ({image.size})")
             return image
 
         except Exception as e:
-            logger.error(f"Failed to fetch logo from {logo_url}: {e}")
+            _log().error(f"Failed to fetch logo from {logo_url}: {e}")
             return None
 
     async def _fetch_best_candidate_with_metadata(
@@ -1123,13 +1131,13 @@ class LogoHunter:
         ) as client:
             for i, candidate in enumerate(candidates):
                 label = candidate.url or "inline SVG"
-                logger.debug(f"Trying candidate #{i + 1}: {label}")
+                _log().debug(f"Trying candidate #{i + 1}: {label}")
 
                 if candidate.inline_svg:
                     if "<svg" in candidate.inline_svg:
-                        logger.info(f"Selected inline SVG logo (candidate #{i + 1})")
+                        _log().info(f"Selected inline SVG logo (candidate #{i + 1})")
                         return candidate.inline_svg, candidate
-                    logger.debug(f"Candidate #{i + 1} has invalid inline SVG")
+                    _log().debug(f"Candidate #{i + 1} has invalid inline SVG")
                     continue
 
                 if not candidate.url:
@@ -1140,14 +1148,14 @@ class LogoHunter:
                     if isinstance(result, Image.Image) and not self._validate_icon(
                         candidate, result
                     ):
-                        logger.debug(f"Candidate #{i + 1} failed image validation")
+                        _log().debug(f"Candidate #{i + 1} failed image validation")
                         continue
-                    logger.info(f"Selected logo: {candidate.url} (candidate #{i + 1})")
+                    _log().info(f"Selected logo: {candidate.url} (candidate #{i + 1})")
                     return result, candidate
 
-                logger.debug(f"Candidate #{i + 1} failed validation")
+                _log().debug(f"Candidate #{i + 1} failed validation")
 
-            logger.warning("No suitable logo found after validation")
+            _log().warning("No suitable logo found after validation")
             return None
 
     async def fetch_best_candidate(
@@ -1170,19 +1178,19 @@ class LogoHunter:
             headers=LogoHunter.DEFAULT_HEADERS, timeout=30.0, follow_redirects=True
         ) as client:
             for i, url in enumerate(logo_urls):
-                logger.debug(f"Trying candidate #{i + 1}: {url}")
+                _log().debug(f"Trying candidate #{i + 1}: {url}")
                 result = await self._fetch_remote_logo(client, url)
                 if result is not None:
                     if isinstance(result, Image.Image) and not self._validate_icon(
                         Icon(url=url), result
                     ):
-                        logger.debug(f"Candidate #{i + 1} failed image validation")
+                        _log().debug(f"Candidate #{i + 1} failed image validation")
                         continue
-                    logger.info(f"Selected logo: {url} (candidate #{i + 1})")
+                    _log().info(f"Selected logo: {url} (candidate #{i + 1})")
                     return result
-                logger.debug(f"Candidate #{i + 1} failed validation")
+                _log().debug(f"Candidate #{i + 1} failed validation")
 
-            logger.warning("No suitable logo found after validation")
+            _log().warning("No suitable logo found after validation")
             return None
 
     @staticmethod
@@ -1235,12 +1243,11 @@ class LogoHunter:
         format, media type, final dimensions, original dimensions, and selected
         candidate. SVG content is returned as SVG bytes without rasterization.
         """
-        # Use provided logger or fall back to module logger
-        log = logger or globals()["logger"]
-
-        # Temporarily store the original logger for internal methods
-        original_logger = globals()["logger"]
-        globals()["logger"] = log
+        # Use the provided logger for this async operation without mutating
+        # process-global logging state. Context variables are task-local, so
+        # concurrent operations can safely use different loggers.
+        log = logger or _active_logger.get()
+        logger_token = _active_logger.set(log)
 
         try:
             candidates = await self.find_logo_candidates(customer_name_or_domain)
@@ -1292,5 +1299,4 @@ class LogoHunter:
                 candidate=candidate,
             )
         finally:
-            # Restore original logger
-            globals()["logger"] = original_logger
+            _active_logger.reset(logger_token)
