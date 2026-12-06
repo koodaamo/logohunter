@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 import logohunter.hunter as hunter_module
-from logohunter import Icon, LogoHunter, LogoResult, get_scoring_engine
+from logohunter import LogoCandidate, LogoHunter, LogoResult, get_scoring_engine
 
 
 class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
@@ -136,7 +136,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
 
             self.assertIsInstance(result, list)
             self.assertEqual(len(result), 2)
-            self.assertIsInstance(result[0], Icon)
+            self.assertIsInstance(result[0], LogoCandidate)
             self.assertEqual(result[0].width, 192)
             self.assertEqual(result[0].height, 192)
 
@@ -256,19 +256,19 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
         hunter = LogoHunter()
 
         # Valid square logo
-        valid_icon = Icon("https://example.com/logo.png", 200, 200, "png")
+        valid_icon = LogoCandidate("https://example.com/logo.png", 200, 200, "png")
         test_image = Image.new("RGB", (200, 200), color="red")
 
         self.assertTrue(hunter._validate_icon(valid_icon, test_image))
 
         # Too small
-        small_icon = Icon("https://example.com/tiny.png", 10, 10, "png")
+        small_icon = LogoCandidate("https://example.com/tiny.png", 10, 10, "png")
         small_image = Image.new("RGB", (10, 10), color="red")
 
         self.assertFalse(hunter._validate_icon(small_icon, small_image))
 
         # Bad aspect ratio
-        wide_icon = Icon("https://example.com/banner.png", 600, 100, "png")
+        wide_icon = LogoCandidate("https://example.com/banner.png", 600, 100, "png")
         wide_image = Image.new("RGB", (600, 100), color="red")
 
         self.assertFalse(hunter._validate_icon(wide_icon, wide_image))
@@ -419,7 +419,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
     async def test_get_customer_logo_integration(self):
         """Test the main get_customer_logo method."""
         hunter = LogoHunter()
-        candidate = Icon(
+        candidate = LogoCandidate(
             "https://example.com/logo.png",
             100,
             100,
@@ -459,7 +459,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
         """Test get_customer_logo with custom logger."""
         custom_logger = logging.getLogger("test_logger")
         hunter = LogoHunter()
-        candidate = Icon("https://example.com/logo.png", 100, 100, "png")
+        candidate = LogoCandidate("https://example.com/logo.png", 100, 100, "png")
 
         with patch.object(hunter, "find_logo_candidates") as mock_find:
             with patch.object(
@@ -496,7 +496,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
         original_operation_logger = hunter_module._active_logger.get()
         original_module_logger = hunter_module.logger
 
-        async def fake_find(domain: str) -> list[Icon]:
+        async def fake_find(domain: str) -> list[LogoCandidate]:
             hunter_module._log().info("internal operation log")
             return []
 
@@ -534,7 +534,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
         async def run(label: str, custom_logger: logging.Logger) -> None:
             hunter = LogoHunter()
 
-            async def fake_find(domain: str) -> list[Icon]:
+            async def fake_find(domain: str) -> list[LogoCandidate]:
                 hunter_module._log().info(label)
                 await asyncio.sleep(0)
                 return []
@@ -561,7 +561,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
             '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="24">'
             '<path d="M0 0h10v10z"/></svg>'
         )
-        candidate = Icon(
+        candidate = LogoCandidate(
             "",
             200,
             24,
@@ -593,7 +593,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
     @pytest.mark.asyncio
     async def test_get_customer_logo_raster_resize_metadata(self):
         """Test that raster results expose output and original dimensions."""
-        candidate = Icon("https://example.com/logo.png", 200, 100, "png")
+        candidate = LogoCandidate("https://example.com/logo.png", 200, 100, "png")
         test_image = Image.new("RGB", (200, 100), color="red")
         hunter = LogoHunter()
 
@@ -767,7 +767,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_best_candidate_returns_inline_svg(self):
         """Test that an inline SVG candidate does not require an HTTP request."""
         svg = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h10v10z"/></svg>'
-        icon = Icon(
+        icon = LogoCandidate(
             "",
             200,
             24,
@@ -890,7 +890,7 @@ class TestAsyncLogoHunter(unittest.IsolatedAsyncioTestCase):
         """Test that wide wordmarks are valid in high-confidence logo containers."""
         hunter = LogoHunter()
         wide_image = Image.new("RGB", (600, 100), color="red")
-        wide_logo = Icon(
+        wide_logo = LogoCandidate(
             "https://example.com/wordmark.png",
             600,
             100,

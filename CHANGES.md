@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-06
+
+### Breaking
+- Renamed the candidate metadata model to `LogoCandidate` without a compatibility alias for the former `Icon` name.
 
 ### Fixed
 - Removed library-level root logging configuration. Applications now fully control logging handlers and levels.

@@ -2,7 +2,7 @@
 
 An async Python library and CLI for discovering and processing high-quality customer logos from websites.
 
-> **Breaking change in 0.3.0:** `get_customer_logo()` intentionally returns a structured `LogoResult` object instead of raw bytes. See the API reference and migration note below.
+> **Breaking changes:** in 0.4.0, the candidate metadata type `Icon` was renamed to `LogoCandidate` without a compatibility alias. In 0.3.0, `get_customer_logo()` started returning a structured `LogoResult` object instead of raw bytes. See the API reference and migration notes below.
 
 - Library: programmatic API to find, score, fetch, and describe the best logo for a domain
 - CLI: quick, pretty terminal tool to inspect candidates and save the best logo
@@ -33,25 +33,22 @@ An async Python library and CLI for discovering and processing high-quality cust
 
 ## Installation
 
-From source (recommended for now):
+```bash
+pip install logohunter
+```
+
+After installation, the CLI command `logohunt` is available. For development from source:
 
 ```bash
-# clone and install in editable mode
 git clone <repository-url>
 cd logohunter
 pip install -e .
 ```
 
-After install, the CLI command `logohunt` is available. You can also run it with uv:
+You can also run the CLI with uv:
 
 ```bash
 uv run logohunt github.com
-```
-
-Note: If this project is published on PyPI under the same name, you can install with:
-
-```bash
-pip install logohunter
 ```
 
 
@@ -194,7 +191,18 @@ Instantiate the hunter and use its async methods.
 - `width` and `height`: final output dimensions when known
 - `original_width` and `original_height`: selected source dimensions when known
 - `score`: selected candidate score
-- `candidate`: the complete selected `Icon` object, including scoring details and inline SVG markup when present
+- `candidate`: the complete selected `LogoCandidate` object, including scoring details and inline SVG markup when present
+
+
+Migration from 0.3.x:
+
+```python
+# Before
+from logohunter import Icon
+
+# After
+from logohunter import LogoCandidate
+```
 
 Migration from 0.2.x:
 
@@ -212,7 +220,7 @@ if result:
   - Returns a list of remote candidate logo URLs sorted by score (best first).
   - Inline SVG candidates have no URL and are not included. Use `find_logo_candidates()` for complete results.
 
-- `await hunter.find_logo_candidates(domain) -> list[Icon]`
+- `await hunter.find_logo_candidates(domain) -> list[LogoCandidate]`
   - Returns full candidate objects with scoring details, source metadata, and inline SVG content when present.
 
 - `await hunter.fetch_best_candidate(candidates) -> PIL.Image.Image | str | None`
@@ -263,6 +271,11 @@ MIT License - see LICENSE file for details.
 ## Changelog
 
 See [CHANGES.md](CHANGES.md) for the complete release history. Current highlights:
+
+### 0.4.0
+- **Intentional breaking API change:** candidate metadata type `Icon` was renamed to `LogoCandidate` without a compatibility alias
+- Library logging no longer configures root logging or mutates global logger state
+- Concurrent operations can safely use separate custom loggers
 
 ### 0.3.0
 - **Intentional breaking API change:** `get_customer_logo()` now returns `LogoResult` instead of raw bytes

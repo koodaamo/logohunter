@@ -19,7 +19,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 from rich.tree import Tree
 
-from logohunter import Icon, LogoHunter
+from logohunter import LogoCandidate, LogoHunter
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -32,7 +32,7 @@ def setup_logging(verbose: bool = False) -> None:
     logging.getLogger("logo_hunter").setLevel(logging.WARNING)
 
 
-def create_scoring_tree(icon: Icon) -> Tree:
+def create_scoring_tree(icon: LogoCandidate) -> Tree:
     """Create a rich tree showing scoring breakdown."""
     if not icon.rule_details:
         return Tree("No detailed scoring available")
@@ -50,7 +50,7 @@ def create_scoring_tree(icon: Icon) -> Tree:
     return tree
 
 
-def create_candidate_panel(icon: Icon, rank: int) -> Panel:
+def create_candidate_panel(icon: LogoCandidate, rank: int) -> Panel:
     """Create a rich panel for a single candidate."""
     # Format dimensions
     dimensions = ""
@@ -97,7 +97,7 @@ def create_candidate_panel(icon: Icon, rank: int) -> Panel:
 
 async def discover_logos(
     domain: str, console: Console
-) -> tuple[list[Icon], str | None]:
+) -> tuple[list[LogoCandidate], str | None]:
     """Discover logos for a domain and return candidates and discovery error."""
     with Progress(
         SpinnerColumn(),
@@ -113,7 +113,7 @@ async def discover_logos(
     return logo_candidates, hunter.last_error
 
 
-def display_candidates(candidates: list[Icon], console: Console) -> None:
+def display_candidates(candidates: list[LogoCandidate], console: Console) -> None:
     """Display all candidates with rich formatting."""
     if not candidates:
         console.print("[red]❌ No logo candidates found[/red]")
@@ -140,7 +140,7 @@ def display_candidates(candidates: list[Icon], console: Console) -> None:
 
 
 def display_detailed_scoring(
-    candidates: list[Icon], console: Console, show_all: bool = False
+    candidates: list[LogoCandidate], console: Console, show_all: bool = False
 ) -> None:
     """Display detailed scoring for top candidates."""
     if not candidates:
@@ -165,7 +165,7 @@ def display_detailed_scoring(
 
 
 async def fetch_best_logo(
-    candidates: list[Icon], domain: str, save_dir: str | None, console: Console
+    candidates: list[LogoCandidate], domain: str, save_dir: str | None, console: Console
 ) -> None:
     """Fetch and optionally save the best logo."""
     if not candidates:

@@ -27,8 +27,8 @@ def _log() -> logging.Logger:
     return _active_logger.get()
 
 
-class Icon(NamedTuple):
-    """Represents a logo/icon candidate with its properties."""
+class LogoCandidate(NamedTuple):
+    """Metadata for one discovered logo candidate."""
 
     url: str = ""
     width: int = 0
@@ -65,7 +65,7 @@ class LogoResult(NamedTuple):
     original_width: int
     original_height: int
     score: int
-    candidate: Icon
+    candidate: LogoCandidate
 
 
 class ElementContext(NamedTuple):
@@ -207,7 +207,7 @@ class LogoHunter:
 
     @staticmethod
     def _scoring_kwargs(
-        icon: Icon,
+        icon: LogoCandidate,
         img: Image.Image | None,
         width: int,
         height: int,
@@ -234,7 +234,7 @@ class LogoHunter:
         }
 
     async def _calculate_score_with_rules(
-        self, icon: Icon, client: httpx.AsyncClient
+        self, icon: LogoCandidate, client: httpx.AsyncClient
     ) -> tuple[int, list]:
         """Calculate score using rule-based scoring system."""
         try:
@@ -351,7 +351,7 @@ class LogoHunter:
     @staticmethod
     async def _check_manifest(
         domain: str, client: httpx.AsyncClient, manifest_url: str
-    ) -> list[Icon]:
+    ) -> list[LogoCandidate]:
         """Parse Web App Manifest for icons."""
         icons = []
 
@@ -397,7 +397,7 @@ class LogoHunter:
                 purpose = icon_info.get("purpose", "any")
                 base_score = 220 if purpose in ["any", "maskable"] else 200
 
-                icon = Icon(
+                icon = LogoCandidate(
                     src,
                     width,
                     height,
@@ -416,7 +416,7 @@ class LogoHunter:
     @staticmethod
     async def _get_fallback_icons(
         domain: str, client: httpx.AsyncClient, base_url: str | None = None
-    ) -> list[Icon]:
+    ) -> list[LogoCandidate]:
         """Check common fallback locations for icons."""
         icons = []
         base_url = base_url or f"https://{domain}"
@@ -444,7 +444,7 @@ class LogoHunter:
                     if "apple-touch-icon" in path and width == 0:
                         width = height = 180
 
-                    icon = Icon(
+                    icon = LogoCandidate(
                         str(response.url),
                         width,
                         height,
@@ -602,7 +602,7 @@ class LogoHunter:
     @staticmethod
     def _create_inline_svg_icon(
         svg: Node, base_url: str, source_context: str
-    ) -> Icon | None:
+    ) -> LogoCandidate | None:
         """Create a candidate from an inline SVG element."""
         content = LogoHunter._normalize_inline_svg(svg, base_url)
         if not content:
@@ -623,7 +623,7 @@ class LogoHunter:
             or context.parent_title
         )
 
-        return Icon(
+        return LogoCandidate(
             "",
             width,
             height,
@@ -644,7 +644,9 @@ class LogoHunter:
         )
 
     @staticmethod
-    def _find_inline_svgs_by_context(tree: HTMLParser, base_url: str) -> list[Icon]:
+    def _find_inline_svgs_by_context(
+        tree: HTMLParser, base_url: str
+    ) -> list[LogoCandidate]:
         """Find inline SVG elements in logo-like containers."""
         icons = []
         seen_hashes = set()
@@ -698,7 +700,7 @@ class LogoHunter:
         html_content: str,
         client: httpx.AsyncClient,
         base_url: str | None = None,
-    ) -> list[Icon]:
+    ) -> list[LogoCandidate]:
         """Parse HTML and extract icon/logo candidates."""
         icons = []
         base_url = base_url or f"https://{domain}"
@@ -755,7 +757,7 @@ class LogoHunter:
                         else ""
                     )
 
-                    icon = Icon(
+                    icon = LogoCandidate(
                         href,
                         width,
                         height,
@@ -783,7 +785,7 @@ class LogoHunter:
     @staticmethod
     def _create_dom_image_icon(
         img: Node, base_url: str, source_context: str
-    ) -> Icon | None:
+    ) -> LogoCandidate | None:
         """Create a candidate from a DOM image element."""
         src = img.attributes.get("src", "")
         if not src or src.startswith("data:"):
@@ -822,7 +824,7 @@ class LogoHunter:
                     format_ext = fmt
                     break
 
-        return Icon(
+        return LogoCandidate(
             src,
             width,
             height,
@@ -841,7 +843,9 @@ class LogoHunter:
         )
 
     @staticmethod
-    def _find_logo_images_by_class_id(tree: HTMLParser, base_url: str) -> list[Icon]:
+    def _find_logo_images_by_class_id(
+        tree: HTMLParser, base_url: str
+    ) -> list[LogoCandidate]:
         """Find logo images by searching for elements with logo/icon class/ID patterns."""
         icons = []
         found_data = (
@@ -904,7 +908,7 @@ class LogoHunter:
     @staticmethod
     def _find_logo_images_by_keyword(
         tree: HTMLParser, base_url: str, found_data: dict
-    ) -> list[Icon]:
+    ) -> list[LogoCandidate]:
         """Find img elements that have 'logo' keyword in filename, class, id, or alt attributes."""
         icons = []
 
@@ -936,7 +940,7 @@ class LogoHunter:
 
         return icons
 
-    def _validate_icon(self, icon: Icon, image: Image.Image) -> bool:
+    def _validate_icon(self, icon: LogoCandidate, image: Image.Image) -> bool:
         """Validate if the icon is suitable as a logo."""
         try:
             width, height = image.size
@@ -981,7 +985,7 @@ class LogoHunter:
             return False
 
     @staticmethod
-    def _candidate_key(icon: Icon) -> str:
+    def _candidate_key(icon: LogoCandidate) -> str:
         """Return the deduplication key for a candidate."""
         if icon.url:
             return f"url:{icon.url}"
@@ -992,8 +996,8 @@ class LogoHunter:
         return f"unknown:{id(icon)}"
 
     async def _score_icons(
-        self, icons: list[Icon], client: httpx.AsyncClient
-    ) -> list[Icon]:
+        self, icons: list[LogoCandidate], client: httpx.AsyncClient
+    ) -> list[LogoCandidate]:
         """Score candidates while preserving their full metadata."""
         scored_icons = []
         for icon in icons:
@@ -1014,7 +1018,7 @@ class LogoHunter:
             )
         return scored_icons
 
-    async def _discover_logo_candidates(self, domain: str) -> list[Icon]:
+    async def _discover_logo_candidates(self, domain: str) -> list[LogoCandidate]:
         """Discover, deduplicate, and score all logo candidates."""
         self.last_error = None
         all_icons = []
@@ -1076,8 +1080,8 @@ class LogoHunter:
         candidates = await self._discover_logo_candidates(domain)
         return [icon.url for icon in candidates if icon.url]
 
-    async def find_logo_candidates(self, domain: str) -> list[Icon]:
-        """Fetch logo candidates with full Icon objects including scoring details."""
+    async def find_logo_candidates(self, domain: str) -> list[LogoCandidate]:
+        """Fetch logo candidates with full LogoCandidate objects including scoring details."""
         return await self._discover_logo_candidates(domain)
 
     @staticmethod
@@ -1120,8 +1124,8 @@ class LogoHunter:
             return None
 
     async def _fetch_best_candidate_with_metadata(
-        self, candidates: list[Icon]
-    ) -> tuple[Image.Image | str, Icon] | None:
+        self, candidates: list[LogoCandidate]
+    ) -> tuple[Image.Image | str, LogoCandidate] | None:
         """Fetch the best candidate and return both content and candidate metadata."""
         if not candidates:
             return None
@@ -1159,7 +1163,7 @@ class LogoHunter:
             return None
 
     async def fetch_best_candidate(
-        self, candidates: list[Icon]
+        self, candidates: list[LogoCandidate]
     ) -> Image.Image | str | None:
         """Fetch the best candidate, using embedded SVG content when present."""
         selection = await self._fetch_best_candidate_with_metadata(candidates)
@@ -1182,7 +1186,7 @@ class LogoHunter:
                 result = await self._fetch_remote_logo(client, url)
                 if result is not None:
                     if isinstance(result, Image.Image) and not self._validate_icon(
-                        Icon(url=url), result
+                        LogoCandidate(url=url), result
                     ):
                         _log().debug(f"Candidate #{i + 1} failed image validation")
                         continue
